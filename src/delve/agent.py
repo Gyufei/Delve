@@ -1,60 +1,16 @@
-import os
-from typing import Any
+from collections.abc import Callable
+from dataclasses import dataclass
 
-import httpx
-from pydantic import BaseModel
-
+from .openai import LLMConfig, chat
 from .tools import ToolRegistry
-from .types import AssistantMessage, Message, SystemMessage, ToolMessage, UserMessage, to_api_dict
+from .types import ChatRequest, Message, SystemMessage, ToolMessage, UserMessage
+from .usage import Usage, add_usage, empty_usage
 
 
-class LLMConfig(BaseModel):
-    base_url: str
-    api_key: str
-    model: str
-
-    @classmethod
-    def from_env(cls) -> "LLMConfig":
-        base_url = os.environ.get("OPENAI_BASE_URL", "").rstrip("/")
-        api_key = os.environ.get("OPENAI_API_KEY", "")
-        model = os.environ.get("OPENAI_MODEL", "")
-        if not base_url or not api_key or not model:
-            raise RuntimeError(
-                "请先在 .env 或环境变量里配置 OPENAI_BASE_URL、OPENAI_API_KEY、OPENAI_MODEL"
-            )
-        return cls(base_url=base_url, api_key=api_key, model=model)
-
-
-def chat(
-    messages: list[Message],
-    tools: list[dict[str, Any]] | None = None,
-    *,
-    config: LLMConfig | None = None,
-) -> AssistantMessage:
-    config = config or LLMConfig.from_env()
-    payload: dict[str, Any] = {
-        "model": config.model,
-        "messages": [to_api_dict(message) for message in messages],
-    }
-    if tools:
-        payload["tools"] = tools
-    try:
-        response = httpx.post(
-            f"{config.base_url}/chat/completions",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {config.api_key}",
-            },
-            json=payload,
-            timeout=120,
-        )
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        raise RuntimeError(
-            f"模型调用失败：{exc.response.status_code} {exc.response.text}"
-        ) from exc
-    data = response.json()
-    return AssistantMessage.model_validate(data["choices"][0]["message"])
+@dataclass
+class AgentResult:
+    answer: str
+    usage: Usage
 
 
 class Agent:
@@ -65,23 +21,33 @@ class Agent:
         *,
         config: LLMConfig | None = None,
         max_steps: int = 10,
+        on_usage: Callable[[Usage], None] | None = None,
     ) -> None:
         self.system_prompt = system_prompt
         self.tools = tools or ToolRegistry()
         self.config = config
         self.max_steps = max_steps
+        self.on_usage = on_usage
 
-    def run(self, question: str) -> str:
+    def run(self, question: str) -> AgentResult:
         messages: list[Message] = [
             SystemMessage(content=self.system_prompt),
             UserMessage(content=question),
         ]
+        usage = empty_usage()
         for _ in range(self.max_steps):
-            reply = chat(messages, self.tools.schemas(), config=self.config)
+            result = chat(
+                ChatRequest(messages=messages, tools=self.tools.schemas() or None),
+                config=self.config,
+            )
+            usage = add_usage(usage, result.usage)
+            if self.on_usage:
+                self.on_usage(result.usage)
+            reply = result.message
             messages.append(reply)
             if not reply.tool_calls:
-                return reply.content or ""
+                return AgentResult(answer=reply.content or "", usage=usage)
             for call in reply.tool_calls:
-                result = self.tools.call(call.function.name, call.function.arguments)
-                messages.append(ToolMessage(tool_call_id=call.id, content=result))
+                tool_output = self.tools.call(call.function.name, call.function.arguments)
+                messages.append(ToolMessage(tool_call_id=call.id, content=tool_output))
         raise RuntimeError(f"走了 {self.max_steps} 步还没有给出最终回答")

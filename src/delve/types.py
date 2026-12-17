@@ -2,6 +2,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from .usage import Usage
+
 
 class ToolCallFunction(BaseModel):
     name: str
@@ -28,6 +30,7 @@ class AssistantMessage(BaseModel):
     role: Literal["assistant"] = "assistant"
     content: str | None = None
     tool_calls: list[ToolCall] = []
+    reasoning_content: str | None = None
 
 
 class ToolMessage(BaseModel):
@@ -38,9 +41,26 @@ class ToolMessage(BaseModel):
 
 Message = SystemMessage | UserMessage | AssistantMessage | ToolMessage
 
+ToolDefinition = dict[str, Any]
+
 
 def to_api_dict(message: Message) -> dict[str, Any]:
     data = message.model_dump(exclude_none=True)
     if not data.get("tool_calls"):
         data.pop("tool_calls", None)
     return data
+
+
+class ChatRequest(BaseModel):
+    messages: list[Message]
+    tools: list[ToolDefinition] | None = None
+    temperature: float | None = None
+    top_p: float | None = None
+    max_tokens: int | None = None
+    stop: list[str] | None = None
+
+
+class ChatResult(BaseModel):
+    message: AssistantMessage
+    finish_reason: str
+    usage: Usage
