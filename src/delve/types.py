@@ -45,6 +45,9 @@ Message = SystemMessage | UserMessage | AssistantMessage | ToolMessage
 
 ToolDefinition = dict[str, Any]
 
+ResponseFormat = dict[str, Any]
+ToolChoice = str | dict[str, Any]
+
 
 def to_api_dict(message: Message) -> dict[str, Any]:
     data = message.model_dump(exclude_none=True)
@@ -56,6 +59,8 @@ def to_api_dict(message: Message) -> dict[str, Any]:
 class ChatRequest(BaseModel):
     messages: list[Message]
     tools: list[ToolDefinition] | None = None
+    tool_choice: ToolChoice | None = None
+    response_format: ResponseFormat | None = None
     temperature: float | None = None
     top_p: float | None = None
     max_tokens: int | None = None

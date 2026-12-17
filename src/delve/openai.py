@@ -35,6 +35,10 @@ def to_request_body(request: ChatRequest, *, model: str) -> dict[str, Any]:
     }
     if request.tools:
         body["tools"] = request.tools
+    if request.tool_choice is not None:
+        body["tool_choice"] = request.tool_choice
+    if request.response_format is not None:
+        body["response_format"] = request.response_format
     if request.temperature is not None:
         body["temperature"] = request.temperature
     if request.top_p is not None:
