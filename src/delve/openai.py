@@ -1,12 +1,14 @@
+import json
 import os
 from typing import Any
 
 import httpx
 from pydantic import BaseModel
 
-from .errors import to_model_error
-from .types import AssistantMessage, ChatRequest, ChatResult, to_api_dict
-from .usage import parse_usage
+from .errors import ModelError, to_model_error
+from .sse import parse_sse
+from .types import AssistantMessage, ChatOptions, ChatRequest, ChatResult, ToolCall, to_api_dict
+from .usage import Usage, empty_usage, parse_usage
 
 
 class LLMConfig(BaseModel):
@@ -44,15 +46,19 @@ def to_request_body(request: ChatRequest, *, model: str) -> dict[str, Any]:
     return body
 
 
+def _headers(config: LLMConfig) -> dict[str, str]:
+    return {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {config.api_key}",
+    }
+
+
 def chat(request: ChatRequest, *, config: LLMConfig | None = None) -> ChatResult:
     config = config or LLMConfig.from_env()
     try:
         response = httpx.post(
             f"{config.base_url}/chat/completions",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {config.api_key}",
-            },
+            headers=_headers(config),
             json=to_request_body(request, model=config.model),
             timeout=120,
         )
@@ -66,3 +72,100 @@ def chat(request: ChatRequest, *, config: LLMConfig | None = None) -> ChatResult
         finish_reason=choice["finish_reason"],
         usage=parse_usage(data.get("usage")),
     )
+
+
+class Accumulator:
+    def __init__(self) -> None:
+        self._content = ""
+        self._reasoning = ""
+        self._tool_calls: dict[int, dict[str, Any]] = {}
+        self._finish_reason = ""
+        self._usage: Usage = empty_usage()
+
+    def push(self, chunk: dict[str, Any]) -> tuple[str, str]:
+        if chunk.get("usage"):
+            self._usage = parse_usage(chunk["usage"])
+        choices = chunk.get("choices") or []
+        if not choices:
+            return "", ""
+        choice = choices[0]
+        if choice.get("finish_reason"):
+            self._finish_reason = choice["finish_reason"]
+        delta = choice.get("delta") or {}
+        text = delta.get("content") or ""
+        thinking = delta.get("reasoning_content") or ""
+        self._content += text
+        self._reasoning += thinking
+        for part in delta.get("tool_calls") or []:
+            call = self._tool_calls.setdefault(
+                part["index"],
+                {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+            )
+            if part.get("id"):
+                call["id"] = part["id"]
+            function = part.get("function") or {}
+            if function.get("name"):
+                call["function"]["name"] = function["name"]
+            call["function"]["arguments"] += function.get("arguments") or ""
+        return text, thinking
+
+    def result(self) -> ChatResult:
+        calls = [ToolCall.model_validate(self._tool_calls[index]) for index in sorted(self._tool_calls)]
+        message = AssistantMessage(
+            content=self._content or (None if calls else ""),
+            tool_calls=calls,
+        )
+        if self._reasoning:
+            message.reasoning_content = self._reasoning
+        return ChatResult(message=message, finish_reason=self._finish_reason, usage=self._usage)
+
+
+def create_accumulator() -> Accumulator:
+    return Accumulator()
+
+
+def chat_stream(
+    request: ChatRequest,
+    *,
+    config: LLMConfig | None = None,
+    options: ChatOptions | None = None,
+) -> ChatResult:
+    config = config or LLMConfig.from_env()
+    options = options or ChatOptions()
+    body = {
+        **to_request_body(request, model=config.model),
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    with httpx.stream(
+        "POST",
+        f"{config.base_url}/chat/completions",
+        headers=_headers(config),
+        json=body,
+        timeout=120,
+    ) as response:
+        if response.is_error:
+            response.read()
+            raise to_model_error(response)
+        accumulator = create_accumulator()
+        finished = False
+        for event in parse_sse(response.iter_bytes()):
+            data = event.data
+            if data == "[DONE]":
+                break
+            chunk = json.loads(data)
+            error = chunk.get("error")
+            if error:
+                detail = error.get("message") if isinstance(error, dict) else str(error)
+                raise ModelError(response.status_code, f"模型在输出过程中出错：{detail}")
+            text, reasoning = accumulator.push(chunk)
+            if reasoning and options.on_reasoning:
+                options.on_reasoning(reasoning)
+            if text and options.on_text:
+                options.on_text(text)
+            choices = chunk.get("choices") or []
+            if choices and choices[0].get("finish_reason"):
+                finished = True
+    if not finished:
+        raise RuntimeError("流式响应没有正常结束：还没收到 finish_reason，连接就关闭了")
+    return accumulator.result()

@@ -1,3 +1,5 @@
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -64,3 +66,9 @@ class ChatResult(BaseModel):
     message: AssistantMessage
     finish_reason: str
     usage: Usage
+
+
+@dataclass
+class ChatOptions:
+    on_text: Callable[[str], None] | None = None
+    on_reasoning: Callable[[str], None] | None = None
