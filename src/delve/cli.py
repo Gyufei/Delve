@@ -5,42 +5,45 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .agent import Agent
-from .glossary import lookup_term_tool
-from .tools import ToolRegistry
+from .tools import create_tools
 from .usage import format_usage, parse_price
-
-SYSTEM_PROMPT = "你是一个术语助手。用户问到任何术语，都先用 lookup_term 查术语表，再根据查到的定义回答。"
-
-
-def create_glossary_agent(**kwargs) -> Agent:
-    tools = ToolRegistry()
-    tools.register(lookup_term_tool)
-    return Agent(SYSTEM_PROMPT, tools, **kwargs)
 
 
 def main() -> None:
     load_dotenv()
     load_dotenv(Path(__file__).resolve().parent / ".env")
+    workspace = Path(os.environ.get("AGENT_WORKSPACE") or "workspace").resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
     price = parse_price(os.environ.get("OPENAI_PRICE"))
-    question = sys.argv[1] if len(sys.argv) > 1 else "什么是 Agent？"
-    thinking = False
+    question = (
+        sys.argv[1]
+        if len(sys.argv) > 1
+        else "计算 (1234 + 5678) * 9，再把算式和结果写进 result.txt"
+    )
+    last_kind = ""
 
-    def on_reasoning(text: str) -> None:
-        nonlocal thinking
-        thinking = True
-        sys.stdout.write(f"\x1b[2m{text}\x1b[0m")
-        sys.stdout.flush()
-
-    def on_text(text: str) -> None:
-        nonlocal thinking
-        if thinking:
+    def emit(kind: str, text: str) -> None:
+        nonlocal last_kind
+        if last_kind and last_kind != kind:
             sys.stdout.write("\n\n")
-        thinking = False
-        sys.stdout.write(text)
+        elif kind == "tool" and last_kind == "tool":
+            sys.stdout.write("\n")
+        last_kind = kind
+        sys.stdout.write(f"\x1b[2m{text}\x1b[0m" if kind == "thinking" else text)
         sys.stdout.flush()
+
+    def on_tool_call(call, result) -> None:
+        status = "✗" if result.is_error else "✓"
+        first_line = result.content.split("\n")[0]
+        emit("tool", f"{status} {call.function.name} {call.function.arguments}\n  {first_line}")
 
     try:
-        result = create_glossary_agent(on_text=on_text, on_reasoning=on_reasoning).run(question)
+        result = Agent(
+            create_tools(str(workspace)),
+            on_reasoning=lambda text: emit("thinking", text),
+            on_text=lambda text: emit("text", text),
+            on_tool_call=on_tool_call,
+        ).run(question)
         print(f"\n\n合计：{format_usage(result.usage, price)}")
     except KeyboardInterrupt:
         print("\n（已中断）")

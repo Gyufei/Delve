@@ -1,4 +1,6 @@
-from .tools import Tool
+from pydantic import BaseModel, ConfigDict, Field
+
+from .tool import ToolContext, define_tool
 
 _glossary: dict[str, str] = {
     "agent": "Agent：让模型在循环里自己决定调用哪些工具、什么时候停下来的程序。可以概括成 Agent = 模型 + 工具 + 循环。",
@@ -15,20 +17,24 @@ _aliases: dict[str, str] = {
 }
 
 
+class LookupTermInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    term: str = Field(description="要查的术语，比如 MCP")
+
+
 def lookup_term(term: str) -> str:
     key = term.strip().lower()
     return _glossary.get(_aliases.get(key, key), f"术语表里没有「{term}」。")
 
 
-lookup_term_tool = Tool(
+def _run(input: LookupTermInput, context: ToolContext) -> str:
+    return lookup_term(input.term)
+
+
+lookup_term_tool = define_tool(
     name="lookup_term",
     description="在术语表里查一个术语的定义",
-    parameters={
-        "type": "object",
-        "properties": {
-            "term": {"type": "string", "description": "要查的术语，比如 MCP"},
-        },
-        "required": ["term"],
-    },
-    handler=lookup_term,
+    schema=LookupTermInput,
+    execute=_run,
 )

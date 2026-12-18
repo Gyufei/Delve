@@ -44,7 +44,7 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 - [x] 错误模型：保留状态码、错误码、类型与响应头，兼容非 JSON 错误体
 - [x] 流式输出：SSE 解析、增量拼装文字 / 思考内容 / 工具参数、文本与思考回调、命令行 Ctrl+C 中断
 - [x] 结构化输出：JSON 模式、工具调用约束、json_schema 严格模式，校验失败交回模型自动修复
-- [ ] 更多工具：计算器、文件读写、HTTP 请求，`tool_choice`，并行工具调用
+- [x] 工具调用增强：Pydantic schema 参数校验、计算器 / 文件读写 / HTTP 请求工具、`tool_choice`、并行工具调用
 - [ ] 循环护栏：输出截断、内容审核拦截、空工具调用、未知停止原因的处理
 - [ ] 可测试性：模型客户端依赖注入、脚本化 mock 模型、响应录制与回放、变异测试
 - [ ] 模型无关层：OpenAI 与 Anthropic 双协议适配器、统一接口、本地 Ollama
@@ -112,10 +112,10 @@ cp .env.example .env
 # 编辑 .env，填入 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL，
 # 可选填 OPENAI_PRICE（格式「输入,缓存命中的输入,输出」，元/百万 token）
 
-uv run delve "什么是 MCP？"
+uv run delve "计算 (1234 + 5678) * 9，再把算式和结果写进 result.txt"
 ```
 
-命令行会流式打印回答，思考内容以暗色显示；按 `Ctrl+C` 可中断（退出码 130）；结束时打印本次总 token 用量和花费。
+命令行会流式打印回答，思考内容以暗色显示，并显示每次工具调用的结果；按 `Ctrl+C` 可中断（退出码 130）；结束时打印本次总 token 用量和花费。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
 
 也可以直接运行模块：
 
@@ -138,7 +138,8 @@ delve/
 ├── src/delve/
 │   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、流式打印、中断处理
 │   ├── types.py              # 消息、工具调用、ChatRequest / ChatResult / ChatOptions
-│   ├── tools.py              # Tool 与 ToolRegistry：schema 生成、参数解析与调用分发
+│   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、错误包装、并行执行、截断
+│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request 及算式解析
 │   ├── glossary.py           # 示例工具：术语表 lookup_term
 │   ├── openai.py             # 手写 OpenAI 兼容客户端：chat()、chat_stream()、增量 Accumulator
 │   ├── sse.py                # 手写 SSE 解析器
