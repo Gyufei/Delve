@@ -4,7 +4,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .agent import Agent
+from .agent import Agent, describe_status
 from .tools import create_tools
 from .usage import format_usage, parse_price
 
@@ -44,7 +44,9 @@ def main() -> None:
             on_text=lambda text: emit("text", text),
             on_tool_call=on_tool_call,
         ).run(question)
-        print(f"\n\n合计：{format_usage(result.usage, price)}")
+        if result.status != "completed":
+            print(f"\n\n（{describe_status(result)}）")
+        print(f"\n\n合计 {result.steps} 次调用：{format_usage(result.usage, price)}")
     except KeyboardInterrupt:
         print("\n（已中断）")
         sys.exit(130)
