@@ -18,6 +18,17 @@ class ToolCall(BaseModel):
     function: ToolCallFunction
 
 
+class ThinkingBlock(BaseModel):
+    type: Literal["thinking"] = "thinking"
+    thinking: str
+    signature: str
+
+
+class RedactedThinkingBlock(BaseModel):
+    type: Literal["redacted_thinking"] = "redacted_thinking"
+    data: str
+
+
 class SystemMessage(BaseModel):
     role: Literal["system"] = "system"
     content: str
@@ -33,6 +44,7 @@ class AssistantMessage(BaseModel):
     content: str | None = None
     tool_calls: list[ToolCall] = []
     reasoning_content: str | None = None
+    thinking_blocks: list[ThinkingBlock | RedactedThinkingBlock] | None = None
 
 
 class ToolMessage(BaseModel):

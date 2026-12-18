@@ -5,7 +5,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .agent import Agent, describe_status
-from .openai import create_openai_model
+from .providers import create_model, provider_from_env
 from .tools import create_tools
 from .usage import format_usage, parse_price
 
@@ -16,6 +16,8 @@ def main() -> None:
     workspace = Path(os.environ.get("AGENT_WORKSPACE") or "workspace").resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     price = parse_price(os.environ.get("OPENAI_PRICE"))
+    model = create_model(provider_from_env())
+    print(f"模型：{model.name}\n")
     question = (
         sys.argv[1]
         if len(sys.argv) > 1
@@ -40,7 +42,7 @@ def main() -> None:
 
     try:
         result = Agent(
-            create_openai_model(),
+            model,
             create_tools(str(workspace)),
             on_reasoning=lambda text: emit("thinking", text),
             on_text=lambda text: emit("text", text),

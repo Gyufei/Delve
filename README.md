@@ -48,7 +48,7 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 - [x] 循环护栏：最大步数与重复调用检测、输出截断 / 审核拦截 / 未知停止原因处理、工具连续出错停止、停止时补全工具结果历史
 - [x] 模型依赖注入：定义 `Model` 接口，模型由调用方传给 Agent，模型配置只在程序入口读取
 - [ ] 可测试性：脚本化 mock 模型、响应录制与回放、变异测试
-- [ ] 模型无关层：OpenAI 与 Anthropic 双协议适配器、统一接口、本地 Ollama
+- [x] 模型无关层：统一 Model 接口、OpenAI 与 Anthropic 双协议适配器、按 MODEL_PROVIDER 选择协议（兼容本地 Ollama）
 - [ ] 错误处理与重试：错误分类、指数退避加抖动、Retry-After、超时控制、避免重复执行
 - [ ] 多轮对话与危险操作确认
 
@@ -112,6 +112,7 @@ uv sync
 cp .env.example .env
 # 编辑 .env，填入 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL，
 # 可选填 OPENAI_PRICE（格式「输入,缓存命中的输入,输出」，元/百万 token）
+# 也可填入 ANTHROPIC_* 并设置 MODEL_PROVIDER=anthropic，切换到 Anthropic 兼容接口
 
 uv run delve "计算 (1234 + 5678) * 9，再把算式和结果写进 result.txt"
 ```
@@ -137,19 +138,21 @@ delve/
 ├── pyproject.toml            # 依赖：httpx、pydantic、python-dotenv
 ├── .env.example              # 环境变量模板
 ├── src/delve/
-│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、流式打印、中断处理
-│   ├── types.py              # 消息、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
+│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、按协议创建模型、流式打印、中断处理
+│   ├── types.py              # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
 │   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、错误包装、并行执行、截断
 │   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request 及算式解析
 │   ├── glossary.py           # 示例工具：术语表 lookup_term
 │   ├── openai.py             # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
+│   ├── anthropic.py          # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算
+│   ├── providers.py          # 按协议创建模型：create_model()、provider_from_env()
 │   ├── sse.py                # 手写 SSE 解析器
 │   ├── errors.py             # ModelError 与响应到错误的转换
 │   ├── usage.py              # token 用量解析、单价解析、费用计算与格式化
 │   ├── job.py                # 招聘启事结构化模型与 JSON Schema
 │   ├── extract.py            # 三种结构化输出方式、校验与自动修复循环
 │   ├── samples.py            # 提取示例文本
-│   └── agent.py              # Agent 主循环：流式调用、工具执行、用量累计
+│   └── agent.py              # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
 └── tests/                    # 离线测试（后续补充）
 ```
 

@@ -7,7 +7,16 @@ from pydantic import BaseModel
 
 from .errors import ModelError, to_model_error
 from .sse import parse_sse
-from .types import AssistantMessage, ChatOptions, ChatRequest, ChatResult, Model, ToolCall, to_api_dict
+from .types import (
+    AssistantMessage,
+    ChatOptions,
+    ChatRequest,
+    ChatResult,
+    Message,
+    Model,
+    ToolCall,
+    to_api_dict,
+)
 from .usage import Usage, empty_usage, parse_usage
 
 
@@ -28,10 +37,16 @@ def openai_config_from_env() -> OpenAIConfig:
     return OpenAIConfig(base_url=base_url, api_key=api_key, model=model)
 
 
+def _to_openai_message(message: Message) -> dict[str, Any]:
+    data = to_api_dict(message)
+    data.pop("thinking_blocks", None)
+    return data
+
+
 def to_request_body(request: ChatRequest, model: str) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": model,
-        "messages": [to_api_dict(message) for message in request.messages],
+        "messages": [_to_openai_message(message) for message in request.messages],
     }
     if request.tools:
         body["tools"] = request.tools

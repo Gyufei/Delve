@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationError
 
 from .job import JobPosting
-from .openai import create_openai_model
+from .providers import create_model, provider_from_env
 from .samples import samples
 from .types import AssistantMessage, ChatRequest, Message, Model, SystemMessage, ToolMessage, UserMessage
 from .usage import Usage, add_usage, empty_usage, format_usage, parse_price
@@ -159,7 +159,7 @@ def extract(
     *,
     model: Model | None = None,
 ) -> ExtractResult[T]:
-    model = model or create_openai_model()
+    model = model or create_model(provider_from_env())
     request = build_request(schema, text, options.mode)
     usage = empty_usage()
     problem = ""
@@ -190,7 +190,12 @@ def main() -> None:
         )
         sys.exit(1)
     print(f"原文：\n{sample}\n")
-    result = extract(JobPosting, sample, ExtractOptions(mode=mode), model=create_openai_model())
+    result = extract(
+        JobPosting,
+        sample,
+        ExtractOptions(mode=mode),
+        model=create_model(provider_from_env()),
+    )
     print(json.dumps(result.data.model_dump(by_alias=True), ensure_ascii=False, indent=2))
     price = parse_price(os.environ.get("OPENAI_PRICE"))
     print(f"\n调用 {result.attempts} 次模型 · {format_usage(result.usage, price)}")
