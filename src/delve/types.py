@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 
@@ -77,3 +77,9 @@ class ChatResult(BaseModel):
 class ChatOptions:
     on_text: Callable[[str], None] | None = None
     on_reasoning: Callable[[str], None] | None = None
+
+
+class Model(Protocol):
+    name: str
+
+    def chat(self, request: ChatRequest, options: ChatOptions | None = None) -> ChatResult: ...

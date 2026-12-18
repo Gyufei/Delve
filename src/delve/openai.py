@@ -7,28 +7,28 @@ from pydantic import BaseModel
 
 from .errors import ModelError, to_model_error
 from .sse import parse_sse
-from .types import AssistantMessage, ChatOptions, ChatRequest, ChatResult, ToolCall, to_api_dict
+from .types import AssistantMessage, ChatOptions, ChatRequest, ChatResult, Model, ToolCall, to_api_dict
 from .usage import Usage, empty_usage, parse_usage
 
 
-class LLMConfig(BaseModel):
+class OpenAIConfig(BaseModel):
     base_url: str
     api_key: str
     model: str
 
-    @classmethod
-    def from_env(cls) -> "LLMConfig":
-        base_url = os.environ.get("OPENAI_BASE_URL", "").rstrip("/")
-        api_key = os.environ.get("OPENAI_API_KEY", "")
-        model = os.environ.get("OPENAI_MODEL", "")
-        if not base_url or not api_key or not model:
-            raise RuntimeError(
-                "请先在 .env 或环境变量里配置 OPENAI_BASE_URL、OPENAI_API_KEY、OPENAI_MODEL"
-            )
-        return cls(base_url=base_url, api_key=api_key, model=model)
+
+def openai_config_from_env() -> OpenAIConfig:
+    base_url = os.environ.get("OPENAI_BASE_URL", "").rstrip("/")
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    model = os.environ.get("OPENAI_MODEL", "")
+    if not base_url or not api_key or not model:
+        raise RuntimeError(
+            "请先在 .env 或环境变量里配置 OPENAI_BASE_URL、OPENAI_API_KEY、OPENAI_MODEL"
+        )
+    return OpenAIConfig(base_url=base_url, api_key=api_key, model=model)
 
 
-def to_request_body(request: ChatRequest, *, model: str) -> dict[str, Any]:
+def to_request_body(request: ChatRequest, model: str) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": model,
         "messages": [to_api_dict(message) for message in request.messages],
@@ -48,34 +48,6 @@ def to_request_body(request: ChatRequest, *, model: str) -> dict[str, Any]:
     if request.stop is not None:
         body["stop"] = request.stop
     return body
-
-
-def _headers(config: LLMConfig) -> dict[str, str]:
-    return {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {config.api_key}",
-    }
-
-
-def chat(request: ChatRequest, *, config: LLMConfig | None = None) -> ChatResult:
-    config = config or LLMConfig.from_env()
-    try:
-        response = httpx.post(
-            f"{config.base_url}/chat/completions",
-            headers=_headers(config),
-            json=to_request_body(request, model=config.model),
-            timeout=120,
-        )
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        raise to_model_error(exc.response) from exc
-    data = response.json()
-    choice = data["choices"][0]
-    return ChatResult(
-        message=AssistantMessage.model_validate(choice["message"]),
-        finish_reason=choice["finish_reason"],
-        usage=parse_usage(data.get("usage")),
-    )
 
 
 class Accumulator:
@@ -128,48 +100,56 @@ def create_accumulator() -> Accumulator:
     return Accumulator()
 
 
-def chat_stream(
-    request: ChatRequest,
-    *,
-    config: LLMConfig | None = None,
-    options: ChatOptions | None = None,
-) -> ChatResult:
-    config = config or LLMConfig.from_env()
-    options = options or ChatOptions()
-    body = {
-        **to_request_body(request, model=config.model),
-        "stream": True,
-        "stream_options": {"include_usage": True},
-    }
-    with httpx.stream(
-        "POST",
-        f"{config.base_url}/chat/completions",
-        headers=_headers(config),
-        json=body,
-        timeout=120,
-    ) as response:
-        if response.is_error:
-            response.read()
-            raise to_model_error(response)
-        accumulator = create_accumulator()
-        finished = False
-        for event in parse_sse(response.iter_bytes()):
-            data = event.data
-            if data == "[DONE]":
-                break
-            chunk = json.loads(data)
-            error = chunk.get("error")
-            if error:
-                detail = error.get("message") if isinstance(error, dict) else str(error)
-                raise ModelError(response.status_code, f"模型在输出过程中出错：{detail}")
-            text, reasoning = accumulator.push(chunk)
-            if reasoning and options.on_reasoning:
-                options.on_reasoning(reasoning)
-            if text and options.on_text:
-                options.on_text(text)
-            choices = chunk.get("choices") or []
-            if choices and choices[0].get("finish_reason"):
-                finished = True
-    if not finished:
-        raise RuntimeError("流式响应没有正常结束：还没收到 finish_reason，连接就关闭了")
-    return accumulator.result()
+class OpenAIModel:
+    def __init__(self, config: OpenAIConfig) -> None:
+        self.name = f"openai:{config.model}"
+        self._config = config
+
+    def chat(self, request: ChatRequest, options: ChatOptions | None = None) -> ChatResult:
+        options = options or ChatOptions()
+        config = self._config
+        body = {
+            **to_request_body(request, config.model),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {config.api_key}",
+        }
+        with httpx.stream(
+            "POST",
+            f"{config.base_url.rstrip('/')}/chat/completions",
+            headers=headers,
+            json=body,
+            timeout=120,
+        ) as response:
+            if response.is_error:
+                response.read()
+                raise to_model_error(response)
+            accumulator = create_accumulator()
+            finished = False
+            for event in parse_sse(response.iter_bytes()):
+                data = event.data
+                if data == "[DONE]":
+                    break
+                chunk = json.loads(data)
+                error = chunk.get("error")
+                if error:
+                    detail = error.get("message") if isinstance(error, dict) else str(error)
+                    raise ModelError(response.status_code, f"模型在输出过程中出错：{detail}")
+                text, reasoning = accumulator.push(chunk)
+                if reasoning and options.on_reasoning:
+                    options.on_reasoning(reasoning)
+                if text and options.on_text:
+                    options.on_text(text)
+                choices = chunk.get("choices") or []
+                if choices and choices[0].get("finish_reason"):
+                    finished = True
+        if not finished:
+            raise RuntimeError("流式响应没有正常结束：还没收到 finish_reason，连接就关闭了")
+        return accumulator.result()
+
+
+def create_openai_model(config: OpenAIConfig | None = None) -> Model:
+    return OpenAIModel(config or openai_config_from_env())

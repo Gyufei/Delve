@@ -5,6 +5,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .agent import Agent, describe_status
+from .openai import create_openai_model
 from .tools import create_tools
 from .usage import format_usage, parse_price
 
@@ -39,6 +40,7 @@ def main() -> None:
 
     try:
         result = Agent(
+            create_openai_model(),
             create_tools(str(workspace)),
             on_reasoning=lambda text: emit("thinking", text),
             on_text=lambda text: emit("text", text),

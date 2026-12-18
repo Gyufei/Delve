@@ -46,7 +46,8 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 - [x] 结构化输出：JSON 模式、工具调用约束、json_schema 严格模式，校验失败交回模型自动修复
 - [x] 工具调用增强：Pydantic schema 参数校验、计算器 / 文件读写 / HTTP 请求工具、`tool_choice`、并行工具调用
 - [x] 循环护栏：最大步数与重复调用检测、输出截断 / 审核拦截 / 未知停止原因处理、工具连续出错停止、停止时补全工具结果历史
-- [ ] 可测试性：模型客户端依赖注入、脚本化 mock 模型、响应录制与回放、变异测试
+- [x] 模型依赖注入：定义 `Model` 接口，模型由调用方传给 Agent，模型配置只在程序入口读取
+- [ ] 可测试性：脚本化 mock 模型、响应录制与回放、变异测试
 - [ ] 模型无关层：OpenAI 与 Anthropic 双协议适配器、统一接口、本地 Ollama
 - [ ] 错误处理与重试：错误分类、指数退避加抖动、Retry-After、超时控制、避免重复执行
 - [ ] 多轮对话与危险操作确认
@@ -137,11 +138,11 @@ delve/
 ├── .env.example              # 环境变量模板
 ├── src/delve/
 │   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、流式打印、中断处理
-│   ├── types.py              # 消息、工具调用、ChatRequest / ChatResult / ChatOptions
+│   ├── types.py              # 消息、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
 │   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、错误包装、并行执行、截断
 │   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request 及算式解析
 │   ├── glossary.py           # 示例工具：术语表 lookup_term
-│   ├── openai.py             # 手写 OpenAI 兼容客户端：chat()、chat_stream()、增量 Accumulator
+│   ├── openai.py             # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
 │   ├── sse.py                # 手写 SSE 解析器
 │   ├── errors.py             # ModelError 与响应到错误的转换
 │   ├── usage.py              # token 用量解析、单价解析、费用计算与格式化

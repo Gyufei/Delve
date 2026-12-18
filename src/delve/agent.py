@@ -3,12 +3,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from .openai import LLMConfig, chat_stream
 from .tool import Tool, ToolContext, ToolResult, run_tool_calls, to_tool_definition
 from .types import (
     ChatOptions,
     ChatRequest,
     Message,
+    Model,
     SystemMessage,
     ToolCall,
     ToolMessage,
@@ -57,10 +57,10 @@ def call_key(call: ToolCall) -> str:
 class Agent:
     def __init__(
         self,
+        model: Model,
         tools: list[Tool],
         *,
         system_prompt: str = SYSTEM_PROMPT,
-        config: LLMConfig | None = None,
         max_steps: int = 10,
         max_repeats: int = 2,
         max_tool_errors: int = 3,
@@ -69,9 +69,9 @@ class Agent:
         on_reasoning: Callable[[str], None] | None = None,
         on_tool_call: Callable[[ToolCall, ToolResult], None] | None = None,
     ) -> None:
+        self.model = model
         self.tools = tools
         self.system_prompt = system_prompt
-        self.config = config
         self.max_steps = max_steps
         self.max_repeats = max_repeats
         self.max_tool_errors = max_tool_errors
@@ -111,10 +111,9 @@ class Agent:
 
         while steps < self.max_steps:
             steps += 1
-            result = chat_stream(
+            result = self.model.chat(
                 ChatRequest(messages=messages, tools=definitions or None),
-                config=self.config,
-                options=options,
+                options,
             )
             usage = add_usage(usage, result.usage)
             if self.on_usage:
