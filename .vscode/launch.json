@@ -1,0 +1,28 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "delve",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "delve",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "delve (Anthropic)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "delve",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "env": {
+        "MODEL_PROVIDER": "anthropic"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}

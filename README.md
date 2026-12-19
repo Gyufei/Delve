@@ -2,7 +2,7 @@
 
 **用 Python 手写一个 Agent：不依赖任何 Agent 框架或模型 SDK，所有能力都用普通代码实现。**
 
-delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Agent 系统：流式输出、工具调用、结构化输出、MCP、上下文工程、RAG、记忆、多 Agent 协作、评估、可观测性、安全护栏等能力，全部自己实现，不引入黑盒封装。
+delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Agent 系统：流式输出、工具调用、MCP、上下文工程、RAG、记忆、多 Agent 协作、评估、可观测性、安全护栏等能力，全部自己实现，不引入黑盒封装。
 
 ## 核心特点：不使用 SDK，纯代码实现
 
@@ -19,7 +19,7 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 - **协议层**：直接按 OpenAI / Anthropic 兼容接口的 HTTP 协议调用，手写请求体映射与响应解析
 - **流式输出**：自己实现 SSE 解析器，处理事件跨块、汉字字节被拆开、多行 `data:`、流内错误与截断检测，再把增量拼成完整回复和流式工具调用
 - **Agent 运行时**：消息类型、工具定义与注册、对话循环、停止条件、步数护栏、用量与成本统计、错误分类与重试，全部是可见、可调试的普通代码
-- **扩展能力**：结构化输出修复、MCP 客户端与服务器、上下文预算组装、向量与混合检索、记忆、规划与反思、子 Agent、路由与并行、评估与追踪、提示注入防护、沙箱执行、后台任务与多用户隔离，同样手写实现
+- **扩展能力**：MCP 客户端与服务器、上下文预算组装、向量与混合检索、记忆、规划与反思、子 Agent、路由与并行、评估与追踪、提示注入防护、沙箱执行、后台任务与多用户隔离，同样手写实现
 
 这样做的价值：
 
@@ -38,12 +38,11 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 
 - [x] 基础 Agent 循环：system prompt、用户问题、工具调用、结果回传、多步执行上限
 - [x] 工具定义与注册：JSON Schema 参数、按名称分发、工具报错作为结果返回模型
-- [x] 术语表查询工具 `lookup_term`（示例工具，支持别名）
 - [x] 直接调用 OpenAI 兼容接口（无 SDK）：请求体字段映射、采样参数（temperature / top_p / max_tokens / stop）
 - [x] token 用量统计与费用计算：输入 / 缓存命中 / 输出 / 思考 token，单价环境变量解析
 - [x] 错误模型：保留状态码、错误码、类型与响应头，兼容非 JSON 错误体
 - [x] 流式输出：SSE 解析、增量拼装文字 / 思考内容 / 工具参数、文本与思考回调、命令行 Ctrl+C 中断
-- [x] 结构化输出：JSON 模式、工具调用约束、json_schema 严格模式，校验失败交回模型自动修复
+- [x] 结构化输出请求参数：ChatRequest 支持 response_format 与 tool_choice，OpenAI 兼容协议透传
 - [x] 工具调用增强：Pydantic schema 参数校验、计算器 / 文件读写 / HTTP 请求工具、`tool_choice`、并行工具调用
 - [x] 循环护栏：最大步数与重复调用检测、输出截断 / 审核拦截 / 未知停止原因处理、工具连续出错停止、停止时补全工具结果历史
 - [x] 模型依赖注入：定义 `Model` 接口，模型由调用方传给 Agent，模型配置只在程序入口读取
@@ -54,7 +53,7 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 
 ### 工具与上下文
 
-- [ ] 工具设计规范：命名、描述、参数与返回格式，帮助模型自我修正的错误信息
+- [x] 工具设计规范：工具名纠错提示、参数要求说明、长文本分页、精简结果格式、文献库示例工具与对比评估
 - [ ] 联网搜索与读网页：搜索 API、网页抓取清洗为 Markdown、长文截断、来源引用、缓存
 - [ ] MCP 客户端：从配置加载 MCP 服务器，stdio 与 Streamable HTTP，工具 / 资源 / 提示
 - [ ] MCP 服务器：无状态设计、schema 与结构化结果、日志规范
@@ -119,16 +118,20 @@ uv run delve
 
 进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
 
-也可以直接运行模块：
+也可以直接执行已注册的 `delve` 命令入口，无需再写 `python -m`：
 
 ```bash
-uv run python -m delve "什么是 Agent？"
+uv run delve
+# 或使用虚拟环境里的可执行文件
+.venv/bin/delve
 ```
 
-从杂乱文本里提取结构化信息（支持 `json_object`、`tool`、`json_schema` 三种方式）：
+编辑器里可使用 `.vscode/launch.json` 中的 `delve` 配置一键启动或调试（另有 `delve (Anthropic)` 配置）。
+
+想比较两套文献库工具的实际表现，可以运行评估脚本：
 
 ```bash
-uv run python -m delve.extract json_object 0
+uv run python -m delve.bench 3
 ```
 
 ## 当前结构
@@ -140,9 +143,9 @@ delve/
 ├── src/delve/
 │   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、执行前确认、流式打印、中断处理
 │   ├── types.py              # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
-│   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、错误包装、并行执行、截断
-│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request 及算式解析
-│   ├── glossary.py           # 示例工具：术语表 lookup_term
+│   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、错误引导、长文本分页、并行执行、截断
+│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、文献库 search_articles / read_article 及算式解析
+│   ├── data/                 # 文献库示例数据与评估任务
 │   ├── openai.py             # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
 │   ├── anthropic.py          # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算
 │   ├── providers.py          # 按协议创建模型：create_model()、provider_from_env()
@@ -150,11 +153,9 @@ delve/
 │   ├── sse.py                # 手写 SSE 解析器
 │   ├── errors.py             # ModelError / NetworkError 与响应到错误的转换
 │   ├── usage.py              # token 用量解析、单价解析、费用计算与格式化
-│   ├── job.py                # 招聘启事结构化模型与 JSON Schema
-│   ├── extract.py            # 三种结构化输出方式、校验与自动修复循环
-│   ├── samples.py            # 提取示例文本
 │   ├── agent.py              # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
-│   └── session.py            # 多轮对话会话：历史延续与清空、累计用量、中途切换模型
+│   ├── session.py            # 多轮对话会话：历史延续与清空、累计用量、中途切换模型
+│   └── bench.py              # 工具对比评估：成功率、平均步数与输入 token 统计
 └── tests/                    # 离线测试（后续补充）
 ```
 
