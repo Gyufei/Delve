@@ -3,7 +3,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from .tool import Tool, ToolContext, ToolResult, run_tool_calls, to_tool_definition
+from .tool import (
+    ApprovalRequest,
+    Tool,
+    ToolContext,
+    ToolResult,
+    run_tool_calls,
+    to_tool_definition,
+)
 from .types import (
     ChatOptions,
     ChatRequest,
@@ -68,6 +75,8 @@ class Agent:
         on_text: Callable[[str], None] | None = None,
         on_reasoning: Callable[[str], None] | None = None,
         on_tool_call: Callable[[ToolCall, ToolResult], None] | None = None,
+        history: list[Message] | None = None,
+        confirm: Callable[[ApprovalRequest], bool] | None = None,
     ) -> None:
         self.model = model
         self.tools = tools
@@ -79,12 +88,17 @@ class Agent:
         self.on_text = on_text
         self.on_reasoning = on_reasoning
         self.on_tool_call = on_tool_call
+        self.history = history
+        self.confirm = confirm
 
     def run(self, question: str) -> AgentResult:
-        messages: list[Message] = [
-            SystemMessage(content=self.system_prompt),
-            UserMessage(content=question),
-        ]
+        if self.history:
+            messages: list[Message] = [*self.history, UserMessage(content=question)]
+        else:
+            messages = [
+                SystemMessage(content=self.system_prompt),
+                UserMessage(content=question),
+            ]
         definitions = [to_tool_definition(tool) for tool in self.tools]
         options = ChatOptions(on_text=self.on_text, on_reasoning=self.on_reasoning)
         seen: dict[str, int] = {}
@@ -141,7 +155,7 @@ class Agent:
                     return finish("repeated_calls")
                 seen[key] = count
 
-            results = run_tool_calls(self.tools, calls, ToolContext())
+            results = run_tool_calls(self.tools, calls, ToolContext(confirm=self.confirm))
             for call, tool_result in zip(calls, results):
                 if self.on_tool_call:
                     self.on_tool_call(call, tool_result)

@@ -77,5 +77,6 @@ def create_file_tools(root: str) -> list[Tool]:
         description="把内容写入工作目录里的一个文件。文件已存在会被覆盖，目录不存在会自动创建。路径相对于工作目录",
         schema=WriteFileInput,
         execute=write_file,
+        requires_approval=True,
     )
     return [read_file_tool, write_file_tool]

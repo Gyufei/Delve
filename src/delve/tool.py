@@ -8,8 +8,16 @@ from pydantic import BaseModel, ValidationError
 
 
 @dataclass
+class ApprovalRequest:
+    tool: str
+    input: Any
+    call: Any
+
+
+@dataclass
 class ToolContext:
-    pass
+    # 没有提供时，需要确认的工具一律当作不同意
+    confirm: Callable[[ApprovalRequest], bool] | None = None
 
 
 @dataclass
@@ -18,6 +26,7 @@ class Tool:
     description: str
     schema: type[BaseModel]
     execute: Callable[[Any, ToolContext], Any]
+    requires_approval: bool | Callable[[Any], bool] = False
 
 
 @dataclass
@@ -32,8 +41,15 @@ def define_tool(
     description: str,
     schema: type[BaseModel],
     execute: Callable[[Any, ToolContext], Any],
+    requires_approval: bool | Callable[[Any], bool] = False,
 ) -> Tool:
-    return Tool(name=name, description=description, schema=schema, execute=execute)
+    return Tool(
+        name=name,
+        description=description,
+        schema=schema,
+        execute=execute,
+        requires_approval=requires_approval,
+    )
 
 
 def to_tool_definition(tool: Tool) -> dict[str, Any]:
@@ -75,6 +91,21 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
         parsed = tool.schema.model_validate(raw_input)
     except ValidationError as exc:
         return _failure(f"参数不符合要求：\n{_format_validation_error(exc)}")
+    needs_approval = (
+        tool.requires_approval(parsed)
+        if callable(tool.requires_approval)
+        else tool.requires_approval is True
+    )
+    if needs_approval:
+        approved = (
+            context.confirm(ApprovalRequest(tool=tool.name, input=parsed, call=call))
+            if context.confirm is not None
+            else False
+        )
+        if not approved:
+            return _failure(
+                "用户没有同意执行这个操作。不要换个参数再试同样的操作，可以换个办法，或者问问用户"
+            )
     try:
         output = tool.execute(parsed, context)
         if output is None:

@@ -50,7 +50,7 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 - [ ] 可测试性：脚本化 mock 模型、响应录制与回放、变异测试
 - [x] 模型无关层：统一 Model 接口、OpenAI 与 Anthropic 双协议适配器、按 MODEL_PROVIDER 选择协议（兼容本地 Ollama）
 - [x] 错误处理与重试：错误分类、指数退避加抖动、Retry-After、单次调用超时、只重试模型调用不重复执行工具
-- [ ] 多轮对话与危险操作确认
+- [x] 多轮对话与危险操作确认：会话历史延续、清空与切换模型保留历史，工具执行前确认（默认拒绝、按参数判断）
 
 ### 工具与上下文
 
@@ -114,10 +114,10 @@ cp .env.example .env
 # 可选填 OPENAI_PRICE（格式「输入,缓存命中的输入,输出」，元/百万 token）
 # 也可填入 ANTHROPIC_* 并设置 MODEL_PROVIDER=anthropic，切换到 Anthropic 兼容接口
 
-uv run delve "计算 (1234 + 5678) * 9，再把算式和结果写进 result.txt"
+uv run delve
 ```
 
-命令行会流式打印回答，思考内容以暗色显示，并显示每次工具调用的结果；按 `Ctrl+C` 可中断（退出码 130）；结束时打印本次总 token 用量和花费。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
+进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
 
 也可以直接运行模块：
 
@@ -138,7 +138,7 @@ delve/
 ├── pyproject.toml            # 依赖：httpx、pydantic、python-dotenv
 ├── .env.example              # 环境变量模板
 ├── src/delve/
-│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、按协议创建模型、流式打印、中断处理
+│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、执行前确认、流式打印、中断处理
 │   ├── types.py              # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
 │   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、错误包装、并行执行、截断
 │   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request 及算式解析
@@ -153,7 +153,8 @@ delve/
 │   ├── job.py                # 招聘启事结构化模型与 JSON Schema
 │   ├── extract.py            # 三种结构化输出方式、校验与自动修复循环
 │   ├── samples.py            # 提取示例文本
-│   └── agent.py              # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
+│   ├── agent.py              # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
+│   └── session.py            # 多轮对话会话：历史延续与清空、累计用量、中途切换模型
 └── tests/                    # 离线测试（后续补充）
 ```
 

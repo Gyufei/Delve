@@ -1,14 +1,225 @@
+import json
 import os
 import sys
+import threading
 from pathlib import Path
+from typing import Any, TextIO
 
 from dotenv import load_dotenv
 
-from .agent import Agent, describe_status
-from .providers import create_model, provider_from_env
-from .retry import ErrorKind, RetryInfo, RetryOptions, with_retry
+from .agent import describe_status
+from .providers import PROVIDERS, Provider, create_model, provider_from_env
+from .retry import ErrorKind, RetryInfo, RetryOptions, classify_error, with_retry
+from .session import Session, TurnOptions
+from .tool import ApprovalRequest
 from .tools import create_tools
-from .usage import format_usage, parse_price
+from .types import Model
+from .usage import Price, Usage, calc_cost, format_usage, parse_price
+
+HELP = """命令：
+  /model [openai|anthropic]  查看或切换协议，对话历史保留
+  /cost                      查看这次会话的用量和花费
+  /clear                     清空对话历史，开始新的话题
+  /help                      显示这段说明
+  /exit                      退出（也可以按 Ctrl+D）
+其他输入都会发给 Agent。回答的过程中按 Ctrl+C，可以中断这一轮。"""
+
+RETRY_REASONS: dict[ErrorKind, str] = {
+    "rate_limit": "请求太快被限流了",
+    "server": "模型服务出错了",
+    "timeout": "请求超时了",
+    "network": "网络出错了",
+    "quota": "额度不足",
+    "context_length": "输入太长",
+    "auth": "API Key 不对",
+    "bad_request": "请求有问题",
+    "aborted": "已取消",
+    "unknown": "出错了",
+}
+
+ERROR_HINTS: dict[ErrorKind, str] = {
+    "context_length": "对话太长了，超出了模型的上下文窗口。用 /clear 开始新的对话",
+    "auth": "检查 .env 里的 API Key",
+    "quota": "检查模型服务的账户余额",
+}
+
+
+def price_of(provider: Provider) -> Price | None:
+    return parse_price(
+        os.environ.get("ANTHROPIC_PRICE" if provider == "anthropic" else "OPENAI_PRICE")
+    )
+
+
+def summarize(input: Any) -> str:
+    value = input.model_dump() if hasattr(input, "model_dump") else input
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    return f"{text[:200]}……" if len(text) > 200 else text
+
+
+def run_cli(
+    input_stream: TextIO,
+    output_stream: TextIO,
+    workspace: str,
+    provider: Provider | None = None,
+) -> Session:
+    def write(text: str) -> None:
+        output_stream.write(text)
+        output_stream.flush()
+
+    terminal = bool(getattr(input_stream, "isatty", lambda: False)())
+    current_provider = provider or provider_from_env()
+    cost = 0.0
+    priced_all = True
+
+    def ask(prompt: str) -> str | None:
+        write(prompt)
+        line = input_stream.readline()
+        if line == "":
+            return None
+        text = line.removesuffix("\n").removesuffix("\r")
+        if not terminal:
+            write(f"{text}\n")
+        return text
+
+    def make_model(name: Provider) -> Model:
+        def on_retry(info: RetryInfo) -> None:
+            restart = "，回答会从头重新生成" if info.partial else ""
+            write(
+                f"\n（{RETRY_REASONS[info.kind]}，{info.delay_ms / 1000:.1f} 秒后第 {info.attempt} 次重试{restart}）\n"
+            )
+
+        return with_retry(create_model(name), RetryOptions(on_retry=on_retry))
+
+    session = Session(make_model(current_provider), create_tools(workspace))
+
+    def count_cost(usage: Usage) -> None:
+        nonlocal cost, priced_all
+        price = price_of(current_provider)
+        if price:
+            cost += calc_cost(usage, price)
+        else:
+            priced_all = False
+
+    def totals() -> str:
+        money = ""
+        if cost > 0:
+            extra = "" if priced_all else "（有的调用没填单价，没算进去）"
+            money = f" · 约 {cost:.4f} 元{extra}"
+        return f"{session.turns} 轮 · {format_usage(session.usage)}{money}"
+
+    approval_lock = threading.Lock()
+
+    def confirm(request: ApprovalRequest) -> bool:
+        with approval_lock:
+            write(f"\n要执行 {request.tool} {summarize(request.input)}\n")
+            answer = ask("允许吗？(y/N) ")
+            return answer is not None and answer.strip().lower() in ("y", "yes")
+
+    def handle_command(text: str) -> str | None:
+        nonlocal current_provider
+        parts = text.split()
+        command = parts[0]
+        arg = parts[1] if len(parts) > 1 else ""
+        if command in ("/exit", "/quit"):
+            return "exit"
+        if command == "/help":
+            write(f"{HELP}\n")
+            return None
+        if command == "/cost":
+            write(f"{totals()}\n")
+            return None
+        if command == "/clear":
+            session.clear()
+            write("已清空对话历史，开始新的对话\n")
+            return None
+        if command == "/model":
+            if not arg:
+                write(
+                    f"当前模型：{session.model.name}。可以切换的协议：{'、'.join(PROVIDERS)}\n"
+                )
+                return None
+            if arg not in PROVIDERS:
+                write(
+                    f"不认识的协议：{arg}。可以切换的协议：{'、'.join(PROVIDERS)}\n"
+                )
+                return None
+            try:
+                session.model = make_model(arg)  # type: ignore[arg-type]
+                current_provider = arg  # type: ignore[assignment]
+                write(f"已切换到 {session.model.name}，对话历史保留\n")
+            except Exception as error:
+                write(f"切换失败：{error}\n")
+            return None
+        write(f"不认识的命令：{command}。输入 /help 查看可用的命令\n")
+        return None
+
+    def create_printer():
+        last_kind = ""
+
+        def print_piece(kind: str, text: str) -> None:
+            nonlocal last_kind
+            if last_kind and last_kind != kind:
+                write("\n\n")
+            elif kind == "tool" and last_kind == "tool":
+                write("\n")
+            last_kind = kind
+            write(f"\x1b[2m{text}\x1b[0m" if kind == "thinking" else text)
+
+        return print_piece
+
+    def on_tool_call(call, tool_result, print_piece) -> None:
+        status = "✗" if tool_result.is_error else "✓"
+        first_line = tool_result.content.split("\n")[0]
+        print_piece(
+            "tool",
+            f"{status} {call.function.name} {call.function.arguments}\n  {first_line}",
+        )
+
+    def run_turn(text: str) -> None:
+        print_piece = create_printer()
+        try:
+            result = session.send(
+                text,
+                TurnOptions(
+                    on_reasoning=lambda piece: print_piece("thinking", piece),
+                    on_text=lambda piece: print_piece("text", piece),
+                    on_tool_call=lambda call, tool_result: on_tool_call(
+                        call, tool_result, print_piece
+                    ),
+                    on_usage=count_cost,
+                    confirm=confirm,
+                ),
+            )
+            if result.status != "completed":
+                write(f"\n\n（{describe_status(result)}）")
+            write(f"\n\n本轮：{format_usage(result.usage, price_of(current_provider))}\n")
+        except KeyboardInterrupt:
+            write("\n（已中断，这一轮不会记进对话历史）\n")
+        except Exception as error:
+            hint = ERROR_HINTS.get(classify_error(error).kind)
+            suffix = f"。{hint}" if hint else ""
+            write(f"\n（出错了：{error}{suffix}）\n")
+
+    write(
+        f"delve · {session.model.name} · 工作目录 {workspace}\n输入 /help 查看命令\n"
+    )
+    while True:
+        try:
+            line = ask("\n你 > ")
+        except KeyboardInterrupt:
+            break
+        if line is None:
+            break
+        text = line.strip()
+        if not text:
+            continue
+        if text.startswith("/"):
+            if handle_command(text) == "exit":
+                break
+            continue
+        run_turn(text)
+    write(f"\n再见！{totals()}\n")
+    return session
 
 
 def main() -> None:
@@ -16,61 +227,4 @@ def main() -> None:
     load_dotenv(Path(__file__).resolve().parent / ".env")
     workspace = Path(os.environ.get("AGENT_WORKSPACE") or "workspace").resolve()
     workspace.mkdir(parents=True, exist_ok=True)
-    price = parse_price(os.environ.get("OPENAI_PRICE"))
-    reasons: dict[ErrorKind, str] = {
-        "rate_limit": "请求太快被限流了",
-        "server": "模型服务出错了",
-        "timeout": "请求超时了",
-        "network": "网络出错了",
-        "quota": "额度不足",
-        "context_length": "输入太长",
-        "auth": "API Key 不对",
-        "bad_request": "请求有问题",
-        "aborted": "已取消",
-        "unknown": "出错了",
-    }
-
-    def on_retry(info: RetryInfo) -> None:
-        restart = "，回答会从头重新生成" if info.partial else ""
-        print(
-            f"\n（{reasons[info.kind]}，{info.delay_ms / 1000:.1f} 秒后第 {info.attempt} 次重试{restart}）"
-        )
-
-    model = with_retry(create_model(provider_from_env()), RetryOptions(on_retry=on_retry))
-    print(f"模型：{model.name}\n")
-    question = (
-        sys.argv[1]
-        if len(sys.argv) > 1
-        else "计算 (1234 + 5678) * 9，再把算式和结果写进 result.txt"
-    )
-    last_kind = ""
-
-    def emit(kind: str, text: str) -> None:
-        nonlocal last_kind
-        if last_kind and last_kind != kind:
-            sys.stdout.write("\n\n")
-        elif kind == "tool" and last_kind == "tool":
-            sys.stdout.write("\n")
-        last_kind = kind
-        sys.stdout.write(f"\x1b[2m{text}\x1b[0m" if kind == "thinking" else text)
-        sys.stdout.flush()
-
-    def on_tool_call(call, result) -> None:
-        status = "✗" if result.is_error else "✓"
-        first_line = result.content.split("\n")[0]
-        emit("tool", f"{status} {call.function.name} {call.function.arguments}\n  {first_line}")
-
-    try:
-        result = Agent(
-            model,
-            create_tools(str(workspace)),
-            on_reasoning=lambda text: emit("thinking", text),
-            on_text=lambda text: emit("text", text),
-            on_tool_call=on_tool_call,
-        ).run(question)
-        if result.status != "completed":
-            print(f"\n\n（{describe_status(result)}）")
-        print(f"\n\n合计 {result.steps} 次调用：{format_usage(result.usage, price)}")
-    except KeyboardInterrupt:
-        print("\n（已中断）")
-        sys.exit(130)
+    run_cli(sys.stdin, sys.stdout, str(workspace))

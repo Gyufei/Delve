@@ -39,6 +39,7 @@ def create_http_tool(timeout_ms: int = 10_000, max_chars: int = 8000) -> Tool:
         description="发送一个 HTTP 请求，返回状态码和响应内容。用来调用网络接口或者获取网页的原始内容",
         schema=HttpRequestInput,
         execute=http_request,
+        requires_approval=lambda input: input.method == "POST",
     )
 
 
