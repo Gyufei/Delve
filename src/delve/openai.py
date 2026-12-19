@@ -5,7 +5,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from .errors import ModelError, to_model_error
+from .errors import ModelError, NetworkError, to_model_error
 from .sse import parse_sse
 from .types import (
     AssistantMessage,
@@ -132,12 +132,13 @@ class OpenAIModel:
             "Content-Type": "application/json",
             "Authorization": f"Bearer {config.api_key}",
         }
+        timeout = options.timeout_ms / 1000 if options.timeout_ms is not None else 120
         with httpx.stream(
             "POST",
             f"{config.base_url.rstrip('/')}/chat/completions",
             headers=headers,
             json=body,
-            timeout=120,
+            timeout=timeout,
         ) as response:
             if response.is_error:
                 response.read()
@@ -162,7 +163,7 @@ class OpenAIModel:
                 if choices and choices[0].get("finish_reason"):
                     finished = True
         if not finished:
-            raise RuntimeError("流式响应没有正常结束：还没收到 finish_reason，连接就关闭了")
+            raise NetworkError("流式响应没有正常结束：还没收到 finish_reason，连接就关闭了")
         return accumulator.result()
 
 

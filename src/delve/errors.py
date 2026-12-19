@@ -45,3 +45,9 @@ def to_model_error(response: httpx.Response) -> ModelError:
         type=error_type,
         headers=response.headers,
     )
+
+
+class NetworkError(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.name = "NetworkError"

@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 
 from .agent import Agent, describe_status
 from .providers import create_model, provider_from_env
+from .retry import ErrorKind, RetryInfo, RetryOptions, with_retry
 from .tools import create_tools
 from .usage import format_usage, parse_price
 
@@ -16,7 +17,26 @@ def main() -> None:
     workspace = Path(os.environ.get("AGENT_WORKSPACE") or "workspace").resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     price = parse_price(os.environ.get("OPENAI_PRICE"))
-    model = create_model(provider_from_env())
+    reasons: dict[ErrorKind, str] = {
+        "rate_limit": "请求太快被限流了",
+        "server": "模型服务出错了",
+        "timeout": "请求超时了",
+        "network": "网络出错了",
+        "quota": "额度不足",
+        "context_length": "输入太长",
+        "auth": "API Key 不对",
+        "bad_request": "请求有问题",
+        "aborted": "已取消",
+        "unknown": "出错了",
+    }
+
+    def on_retry(info: RetryInfo) -> None:
+        restart = "，回答会从头重新生成" if info.partial else ""
+        print(
+            f"\n（{reasons[info.kind]}，{info.delay_ms / 1000:.1f} 秒后第 {info.attempt} 次重试{restart}）"
+        )
+
+    model = with_retry(create_model(provider_from_env()), RetryOptions(on_retry=on_retry))
     print(f"模型：{model.name}\n")
     question = (
         sys.argv[1]

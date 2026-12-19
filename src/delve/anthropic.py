@@ -5,7 +5,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from .errors import ModelError, to_model_error
+from .errors import ModelError, NetworkError, to_model_error
 from .sse import parse_sse
 from .types import (
     AssistantMessage,
@@ -289,12 +289,13 @@ class AnthropicModel:
             "anthropic-version": "2023-06-01",
         }
         body = {**to_anthropic_request(request, config), "stream": True}
+        timeout = options.timeout_ms / 1000 if options.timeout_ms is not None else 120
         with httpx.stream(
             "POST",
             f"{config.base_url.rstrip('/')}/v1/messages",
             headers=headers,
             json=body,
-            timeout=120,
+            timeout=timeout,
         ) as response:
             if response.is_error:
                 response.read()
@@ -312,7 +313,7 @@ class AnthropicModel:
                 if text and options.on_text:
                     options.on_text(text)
             if not accumulator.stopped:
-                raise RuntimeError("流式响应没有正常结束：还没收到 message_stop，连接就关闭了")
+                raise NetworkError("流式响应没有正常结束：还没收到 message_stop，连接就关闭了")
             return accumulator.result()
 
 

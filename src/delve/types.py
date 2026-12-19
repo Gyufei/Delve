@@ -89,6 +89,7 @@ class ChatResult(BaseModel):
 class ChatOptions:
     on_text: Callable[[str], None] | None = None
     on_reasoning: Callable[[str], None] | None = None
+    timeout_ms: int | None = None
 
 
 class Model(Protocol):
