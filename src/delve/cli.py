@@ -2,13 +2,17 @@ import json
 import os
 import sys
 import threading
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO, cast
 
 from dotenv import load_dotenv
 
 from .agent import describe_status
+from .context import ContextBudget, cache_stats
 from .mcp import McpHost, connect_mcp_servers, load_mcp_config
+from .prompts import RESEARCH_PROMPT, date_section
 from .providers import PROVIDERS, Provider, create_model, provider_from_env
 from .retry import ErrorKind, RetryInfo, RetryOptions, classify_error, with_retry
 from .session import Session, TurnOptions
@@ -17,15 +21,17 @@ from .tool import ApprovalRequest
 from .tools import create_tools
 from .types import Model
 from .usage import Price, Usage, calc_cost, format_usage, parse_price
-from .web import RESEARCH_PROMPT, create_source_registry, format_references
+from .web import create_source_registry, format_references
 
 _UNSET = object()
+DEFAULT_CONTEXT_WINDOW = 64_000
 
 HELP = """命令：
   /model [openai|anthropic]  查看或切换协议，对话历史保留
   /cost                      查看这次会话的用量和花费
   /sources                   列出这次会话里搜到、读过的网页
   /mcp                       列出 MCP 服务器和它们的工具
+  /context                   查看上一轮的上下文由哪些部分组成
   /clear                     清空对话历史，开始新的话题
   /help                      显示这段说明
   /exit                      退出（也可以按 Ctrl+D）
@@ -57,6 +63,19 @@ def price_of(provider: Provider) -> Price | None:
     )
 
 
+def context_window_from_env() -> int:
+    raw = os.environ.get("CONTEXT_WINDOW", "").strip()
+    if not raw:
+        return DEFAULT_CONTEXT_WINDOW
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        raise ValueError(f"CONTEXT_WINDOW 要是正整数，现在填的是：{raw}")
+    return value
+
+
 def summarize(input: Any) -> str:
     value = input.model_dump() if hasattr(input, "model_dump") else input
     text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
@@ -70,6 +89,8 @@ def run_cli(
     provider: Provider | None = None,
     search: SearchProvider | None | object = _UNSET,
     mcp: McpHost | None = None,
+    context_window: int | None = None,
+    now: Callable[[], datetime] | None = None,
 ) -> Session:
     def write(text: str) -> None:
         output_stream.write(text)
@@ -112,7 +133,15 @@ def run_cli(
             *(mcp.tools if mcp is not None else []),
         ],
         system_prompt=RESEARCH_PROMPT,
+        budget=ContextBudget(
+            context_window=(
+                context_window
+                if context_window is not None
+                else context_window_from_env()
+            )
+        ),
     )
+    clock = now or datetime.now
 
     def count_cost(usage: Usage) -> None:
         nonlocal cost, priced_all
@@ -127,7 +156,9 @@ def run_cli(
         if cost > 0:
             extra = "" if priced_all else "（有的调用没填单价，没算进去）"
             money = f" · 约 {cost:.4f} 元{extra}"
-        return f"{session.turns} 轮 · {format_usage(session.usage)}{money}"
+        hit_rate = cache_stats([session.usage]).hit_rate
+        percent = int(hit_rate * 100 + 0.5)
+        return f"{session.turns} 轮 · {format_usage(session.usage)} · 缓存命中率 {percent}%{money}"
 
     approval_lock = threading.Lock()
 
@@ -179,6 +210,26 @@ def run_cli(
                 write(f"✓ {server.name}（{info}，协议 {version}）：{names}\n")
                 if server.error:
                     write(f"  {server.error}\n")
+            return None
+        if command == "/context":
+            report = session.last_context
+            if report is None:
+                write("还没有对话\n")
+                return None
+            rows = [
+                ("system prompt", report.system),
+                ("工具定义", report.tools),
+                ("对话历史", report.history),
+                ("动态信息", report.dynamic),
+                ("问题", report.question),
+            ]
+            for name, tokens in rows:
+                write(f"{name:<14}{tokens:>7} tokens\n")
+            write(f"{'合计（估算）':<12}{report.total:>7} / {report.limit} tokens\n")
+            if report.dropped_turns:
+                write(f"为了放进预算，删掉了最早的 {report.dropped_turns} 轮对话\n")
+            if report.dropped_sections:
+                write(f"放不下的动态信息：{'、'.join(report.dropped_sections)}\n")
             return None
         if command == "/clear":
             session.clear()
@@ -240,6 +291,7 @@ def run_cli(
                     ),
                     on_usage=count_cost,
                     confirm=confirm,
+                    dynamic=[date_section(clock())],
                 ),
             )
             references = format_references(result.answer, sources)
