@@ -1,25 +1,28 @@
 # delve
 
-**用 Python 手写一个 Agent：不依赖任何 Agent 框架或模型 SDK，所有能力都用普通代码实现。**
+**用 Python 手写一个 Agent：不依赖任何 Agent 框架或模型 SDK，模型调用与 Agent 逻辑都用普通代码实现。**
 
-delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Agent 系统：流式输出、工具调用、MCP、上下文工程、RAG、记忆、多 Agent 协作、评估、可观测性、安全护栏等能力，全部自己实现，不引入黑盒封装。
+delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个完整的 Agent 系统：流式输出、工具调用、MCP、上下文工程、RAG、记忆、多 Agent 协作、评估、可观测性、安全护栏等能力；模型调用与 Agent 核心逻辑都自己实现.
 
-## 核心特点：不使用 SDK，纯代码实现
+## 核心特点：模型调用与 Agent 逻辑纯代码实现
 
-本项目刻意**不引入 OpenAI / Anthropic 官方 SDK，也不用 LangChain、LlamaIndex、LangGraph、CrewAI 等 Agent 框架**。运行时依赖只有三样通用基础库：
+本项目刻意**不引入 OpenAI / Anthropic 官方 SDK，也不用 LangChain、LlamaIndex、LangGraph、CrewAI 等 Agent 框架**。
+运行时只依赖通用基础库:
 
 | 依赖 | 用途 | 替代了什么 |
 |---|---|---|
 | `httpx` | 发 HTTP 请求、读取字节流 | 模型 SDK 里的 `chat()` / `stream()` |
 | `pydantic` | 消息、请求、响应的数据模型与校验 | SDK 里的类型定义 |
 | `python-dotenv` | 加载 `.env` | 框架自带的配置加载 |
+| `mcp` | MCP 官方 Python SDK：stdio / Streamable HTTP 传输、协议协商与消息收发 | 手写 MCP 传输与协议适配层 |
 
 其余全部自己写：
 
-- **协议层**：直接按 OpenAI / Anthropic 兼容接口的 HTTP 协议调用，手写请求体映射与响应解析
+- **模型协议层**：直接按 OpenAI / Anthropic 兼容接口的 HTTP 协议调用，手写请求体映射与响应解析
 - **流式输出**：自己实现 SSE 解析器，处理事件跨块、汉字字节被拆开、多行 `data:`、流内错误与截断检测，再把增量拼成完整回复和流式工具调用
 - **Agent 运行时**：消息类型、工具定义与注册、对话循环、停止条件、步数护栏、用量与成本统计、错误分类与重试，全部是可见、可调试的普通代码
-- **扩展能力**：MCP 客户端与服务器、上下文预算组装、向量与混合检索、记忆、规划与反思、子 Agent、路由与并行、评估与追踪、提示注入防护、沙箱执行、后台任务与多用户隔离，同样手写实现
+- **MCP 接入**：使用官方 `mcp` SDK 管理连接与协议，自己实现配置文件加载、环境变量展开、工具转换与审批规则、多服务器状态和容错
+- **扩展能力**：上下文预算组装、向量与混合检索、记忆、规划与反思、子 Agent、路由与并行、评估与追踪、提示注入防护、沙箱执行、后台任务与多用户隔离，同样手写实现
 
 这样做的价值：
 
@@ -46,18 +49,16 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 - [x] 工具调用增强：Pydantic schema 参数校验、计算器 / 文件读写 / HTTP 请求工具、`tool_choice`、并行工具调用
 - [x] 循环护栏：最大步数与重复调用检测、输出截断 / 审核拦截 / 未知停止原因处理、工具连续出错停止、停止时补全工具结果历史
 - [x] 模型依赖注入：定义 `Model` 接口，模型由调用方传给 Agent，模型配置只在程序入口读取
-- [ ] 可测试性：脚本化 mock 模型、响应录制与回放、变异测试
 - [x] 模型无关层：统一 Model 接口、OpenAI 与 Anthropic 双协议适配器、按 MODEL_PROVIDER 选择协议（兼容本地 Ollama）
 - [x] 错误处理与重试：错误分类、指数退避加抖动、Retry-After、单次调用超时、只重试模型调用不重复执行工具
 - [x] 多轮对话与危险操作确认：会话历史延续、清空与切换模型保留历史，工具执行前确认（默认拒绝、按参数判断）
 
 ### 工具与上下文
 
-- [x] 工具设计规范：工具名纠错提示、参数要求说明、长文本分页、精简结果格式、文献库示例工具与对比评估
+- [x] 工具设计规范：工具名纠错提示、参数要求说明、长文本分页、精简结果格式
 - [x] 联网搜索与读网页：搜索适配器（Tavily / 博查 / Brave）、HTML 清洗为 Markdown、网页抓取与跳转、长文分页、来源编号与引用、缓存、内网地址防护
-- [x] MCP 客户端：从配置文件加载 MCP 服务器、展开环境变量，手写 stdio 与 Streamable HTTP 传输、JSON-RPC 消息与新旧协议协商，把服务器工具转换成 Agent 工具（前缀命名、结果块转换、出错与确认规则），并行连接多个服务器并容错
-- [ ] MCP 服务器：无状态设计、schema 与结构化结果、日志规范
-- [ ] 上下文工程：按 token 预算组装上下文、稳定内容前置提高缓存命中、system prompt 设计
+- [x] MCP 客户端：基于官方 `mcp` SDK 连接 stdio 与 Streamable HTTP 服务器（自动协议协商与 legacy 模式），从配置文件加载并展开环境变量，把服务器工具转换成 Agent 工具（前缀命名、结果块转换、出错与确认规则），并行连接多个服务器并容错
+- [x] 上下文工程：token 估算、按预算组装上下文与整轮裁剪历史、动态信息置于问题前、稳定前缀提高缓存命中、缓存命中率统计、`/context` 查看上下文构成、system prompt 设计
 - [ ] 长上下文维护：截断、摘要压缩、清理旧工具输出、大结果落盘只留引用
 - [ ] RAG：embedding、切分策略、嵌入式向量库、元数据过滤、top-k 检索
 - [ ] 混合检索与 Agentic Search：关键词 + 向量混合、重排、查询改写
@@ -118,7 +119,7 @@ cp .env.example .env
 uv run delve
 ```
 
-进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/sources`、`/mcp`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。联网搜索和读取网页时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）；MCP 服务器的工具名会加上 `服务器名__工具名` 前缀，只有配置了信任（`trust`）或服务器声明只读（`readOnlyHint`）的工具才免于确认，`/mcp` 可查看各服务器的连接状态、协商出的协议版本和工具列表。`mcp.json` 的格式是 `{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`（本地服务器，可配 `env`、`cwd`）或 `{ "url": "https://...", "headers": {...} }`（远程服务器）；配置里的 `${VAR}` 会从环境变量展开，服务器可选填 `trust` 和 `protocol`（`auto` 默认 / `legacy`）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
+进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/context`、`/sources`、`/mcp`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。上下文每轮按 `CONTEXT_WINDOW`（默认 64000）的预算组装：system prompt 与工具定义固定在前，对话历史整轮从新往旧保留，日期作为动态信息放在问题前面，让不变的请求前缀命中提示缓存；`/context` 显示上一轮各部分的 token 估算与丢弃情况，`/cost` 显示缓存命中率。联网搜索和读取网页时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）；MCP 服务器的工具名会加上 `服务器名__工具名` 前缀，只有配置了信任（`trust`）或服务器声明只读（`readOnlyHint`）的工具才免于确认，`/mcp` 可查看各服务器的连接状态、协商出的协议版本和工具列表。`mcp.json` 的格式是 `{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`（本地服务器，可配 `env`、`cwd`）或 `{ "url": "https://...", "headers": {...} }`（远程服务器）；配置里的 `${VAR}` 会从环境变量展开，服务器可选填 `trust` 和 `protocol`（`auto` 默认 / `legacy`）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
 
 也可以直接执行已注册的 `delve` 命令入口，无需再写 `python -m`：
 
@@ -130,28 +131,23 @@ uv run delve
 
 编辑器里可使用 `.vscode/launch.json` 中的 `delve` 配置一键启动或调试（另有 `delve (Anthropic)` 配置）。
 
-想比较两套文献库工具的实际表现，可以运行评估脚本：
-
-```bash
-uv run python -m delve.bench 3
-```
-
 ## 当前结构
 
 ```
 delve/
-├── pyproject.toml            # 依赖：httpx、pydantic、python-dotenv
+├── pyproject.toml            # 依赖：httpx、pydantic、python-dotenv、mcp
 ├── .env.example              # 环境变量模板
 ├── src/delve/
-│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、工具确认、流式打印、来源引用、/mcp 与中断处理
+│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、工具确认、流式打印、来源引用、/mcp、/context 与中断处理
 │   ├── types.py              # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
+│   ├── context.py            # 上下文工程：token 估算、按预算组装与整轮裁剪历史、动态信息、缓存命中率与前缀比较
+│   ├── prompts.py            # 研究助手的 system prompt 与日期动态信息
 │   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、长文本分页、并行执行、截断
-│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page 及文献库示例工具
-│   ├── mcp.py                # MCP 客户端：配置解析与环境变量展开、手写 stdio / Streamable HTTP 传输、协议协商、工具转换与多服务器连接
+│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page
+│   ├── mcp.py                # MCP 客户端接入：配置解析与环境变量展开、基于官方 SDK 管理 stdio / Streamable HTTP 连接、工具转换与多服务器状态
 │   ├── html.py               # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
 │   ├── search.py             # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
 │   ├── web.py                # 网页抓取、编码识别、内网地址检查、缓存、来源登记、网页工具与引用整理
-│   ├── data/                 # 文献库示例数据与评估任务
 │   ├── openai.py             # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
 │   ├── anthropic.py          # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算
 │   ├── providers.py          # 按协议创建模型：create_model()、provider_from_env()
@@ -160,8 +156,7 @@ delve/
 │   ├── errors.py             # ModelError / NetworkError 与响应到错误的转换
 │   ├── usage.py              # token 用量解析、单价解析、费用计算与格式化
 │   ├── agent.py              # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
-│   ├── session.py            # 多轮对话会话：历史延续与清空、累计用量、中途切换模型
-│   └── bench.py              # 工具对比评估：成功率、平均步数与输入 token 统计
+│   └── session.py            # 多轮对话会话：历史延续与清空、累计用量、中途切换模型
 └── tests/                    # 离线测试（后续补充）
 ```
 
