@@ -3,7 +3,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 
 from dotenv import load_dotenv
 
@@ -11,14 +11,19 @@ from .agent import describe_status
 from .providers import PROVIDERS, Provider, create_model, provider_from_env
 from .retry import ErrorKind, RetryInfo, RetryOptions, classify_error, with_retry
 from .session import Session, TurnOptions
+from .search import SearchProvider, search_provider_from_env
 from .tool import ApprovalRequest
 from .tools import create_tools
 from .types import Model
 from .usage import Price, Usage, calc_cost, format_usage, parse_price
+from .web import RESEARCH_PROMPT, create_source_registry, format_references
+
+_UNSET = object()
 
 HELP = """命令：
   /model [openai|anthropic]  查看或切换协议，对话历史保留
   /cost                      查看这次会话的用量和花费
+  /sources                   列出这次会话里搜到、读过的网页
   /clear                     清空对话历史，开始新的话题
   /help                      显示这段说明
   /exit                      退出（也可以按 Ctrl+D）
@@ -61,6 +66,7 @@ def run_cli(
     output_stream: TextIO,
     workspace: str,
     provider: Provider | None = None,
+    search: SearchProvider | None | object = _UNSET,
 ) -> Session:
     def write(text: str) -> None:
         output_stream.write(text)
@@ -68,6 +74,12 @@ def run_cli(
 
     terminal = bool(getattr(input_stream, "isatty", lambda: False)())
     current_provider = provider or provider_from_env()
+    resolved_search = (
+        search_provider_from_env()
+        if search is _UNSET
+        else cast(SearchProvider | None, search)
+    )
+    sources = create_source_registry()
     cost = 0.0
     priced_all = True
 
@@ -90,7 +102,11 @@ def run_cli(
 
         return with_retry(create_model(name), RetryOptions(on_retry=on_retry))
 
-    session = Session(make_model(current_provider), create_tools(workspace))
+    session = Session(
+        make_model(current_provider),
+        create_tools(workspace, search=resolved_search, sources=sources),
+        system_prompt=RESEARCH_PROMPT,
+    )
 
     def count_cost(usage: Usage) -> None:
         nonlocal cost, priced_all
@@ -127,6 +143,17 @@ def run_cli(
             return None
         if command == "/cost":
             write(f"{totals()}\n")
+            return None
+        if command == "/sources":
+            items = sources.list()
+            if items:
+                lines = "\n".join(
+                    f"[{item.id}] {item.title or '（无标题）'} {item.url}"
+                    for item in items
+                )
+                write(f"{lines}\n")
+            else:
+                write("还没有搜到或读过网页\n")
             return None
         if command == "/clear":
             session.clear()
@@ -190,6 +217,16 @@ def run_cli(
                     confirm=confirm,
                 ),
             )
+            references = format_references(result.answer, sources)
+            if references.cited:
+                lines = "\n".join(
+                    f"[{source.id}] {source.title or '（无标题）'} {source.url}"
+                    for source in references.cited
+                )
+                write(f"\n\n来源：\n{lines}")
+            if references.unknown:
+                ids = "".join(f"[{source_id}]" for source_id in references.unknown)
+                write(f"\n\n（注意：回答里的 {ids} 不是查到过的来源）")
             if result.status != "completed":
                 write(f"\n\n（{describe_status(result)}）")
             write(f"\n\n本轮：{format_usage(result.usage, price_of(current_provider))}\n")
@@ -200,8 +237,14 @@ def run_cli(
             suffix = f"。{hint}" if hint else ""
             write(f"\n（出错了：{error}{suffix}）\n")
 
+    search_info = (
+        f"搜索 {resolved_search.name}"
+        if resolved_search
+        else "没有配置搜索（见 .env.example 的 SEARCH_PROVIDER）"
+    )
     write(
-        f"delve · {session.model.name} · 工作目录 {workspace}\n输入 /help 查看命令\n"
+        f"delve · {session.model.name} · {search_info} · 工作目录 {workspace}\n"
+        "输入 /help 查看命令\n"
     )
     while True:
         try:

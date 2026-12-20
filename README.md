@@ -54,7 +54,7 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 ### 工具与上下文
 
 - [x] 工具设计规范：工具名纠错提示、参数要求说明、长文本分页、精简结果格式、文献库示例工具与对比评估
-- [ ] 联网搜索与读网页：搜索 API、网页抓取清洗为 Markdown、长文截断、来源引用、缓存
+- [x] 联网搜索与读网页：搜索适配器（Tavily / 博查 / Brave）、HTML 清洗为 Markdown、网页抓取与跳转、长文分页、来源编号与引用、缓存、内网地址防护
 - [ ] MCP 客户端：从配置加载 MCP 服务器，stdio 与 Streamable HTTP，工具 / 资源 / 提示
 - [ ] MCP 服务器：无状态设计、schema 与结构化结果、日志规范
 - [ ] 上下文工程：按 token 预算组装上下文、稳定内容前置提高缓存命中、system prompt 设计
@@ -112,11 +112,12 @@ cp .env.example .env
 # 编辑 .env，填入 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL，
 # 可选填 OPENAI_PRICE（格式「输入,缓存命中的输入,输出」，元/百万 token）
 # 也可填入 ANTHROPIC_* 并设置 MODEL_PROVIDER=anthropic，切换到 Anthropic 兼容接口
+# 可选：设置 SEARCH_PROVIDER（tavily / bocha / brave）和对应的 *_API_KEY 开启联网搜索
 
 uv run delve
 ```
 
-进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
+进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/sources`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。联网搜索和读取网页时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
 
 也可以直接执行已注册的 `delve` 命令入口，无需再写 `python -m`：
 
@@ -141,10 +142,13 @@ delve/
 ├── pyproject.toml            # 依赖：httpx、pydantic、python-dotenv
 ├── .env.example              # 环境变量模板
 ├── src/delve/
-│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、执行前确认、流式打印、中断处理
+│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、工具确认、流式打印、来源引用与中断处理
 │   ├── types.py              # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
 │   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、错误引导、长文本分页、并行执行、截断
-│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、文献库 search_articles / read_article 及算式解析
+│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page 及文献库示例工具
+│   ├── html.py               # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
+│   ├── search.py             # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
+│   ├── web.py                # 网页抓取、编码识别、内网地址检查、缓存、来源登记、网页工具与引用整理
 │   ├── data/                 # 文献库示例数据与评估任务
 │   ├── openai.py             # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
 │   ├── anthropic.py          # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算

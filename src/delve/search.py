@@ -1,0 +1,212 @@
+import json
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol
+from urllib.parse import urlencode
+
+import httpx
+
+from .html import strip_tags
+
+
+@dataclass
+class SearchResult:
+    title: str
+    url: str
+    snippet: str
+    published_at: str | None = None
+
+
+class SearchProvider(Protocol):
+    name: str
+
+    def search(self, query: str, limit: int = 5) -> list[SearchResult]: ...
+
+
+def _request_json(
+    name: str,
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    json_body: dict[str, Any] | None = None,
+    timeout_ms: int,
+) -> Any:
+    timeout = timeout_ms / 1000
+    try:
+        response = httpx.request(
+            method,
+            url,
+            headers=headers,
+            json=json_body,
+            timeout=timeout,
+            follow_redirects=True,
+        )
+    except httpx.TimeoutException:
+        raise ValueError(f"{name} 搜索超时（{timeout:g} 秒）") from None
+    text = response.text
+    if not 200 <= response.status_code < 300:
+        raise ValueError(
+            f"{name} 搜索出错：HTTP {response.status_code} {text[:200]}"
+        )
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        raise ValueError(f"{name} 返回的不是 JSON：{text[:200]}") from None
+
+
+class _TavilySearch:
+    name = "tavily"
+
+    def __init__(self, api_key: str, base_url: str, timeout_ms: int) -> None:
+        self._api_key = api_key
+        self._base_url = base_url
+        self._timeout_ms = timeout_ms
+
+    def search(self, query: str, limit: int = 5) -> list[SearchResult]:
+        data = _request_json(
+            "Tavily",
+            f"{self._base_url}/search",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._api_key}",
+            },
+            json_body={"query": query, "max_results": limit},
+            timeout_ms=self._timeout_ms,
+        )
+        return [
+            SearchResult(
+                title=item.get("title") or "",
+                url=item.get("url") or "",
+                snippet=item.get("content") or "",
+                published_at=item.get("published_date") or None,
+            )
+            for item in data.get("results") or []
+        ]
+
+
+class _BochaSearch:
+    name = "bocha"
+
+    def __init__(self, api_key: str, base_url: str, timeout_ms: int) -> None:
+        self._api_key = api_key
+        self._base_url = base_url
+        self._timeout_ms = timeout_ms
+
+    def search(self, query: str, limit: int = 5) -> list[SearchResult]:
+        data = _request_json(
+            "博查",
+            f"{self._base_url}/v1/web-search",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._api_key}",
+            },
+            json_body={"query": query, "count": limit, "summary": True},
+            timeout_ms=self._timeout_ms,
+        )
+        code = data.get("code")
+        if code is not None:
+            try:
+                numeric_code = float(code)
+            except (TypeError, ValueError):
+                numeric_code = None
+            if numeric_code != 200:
+                message = data.get("msg") or data.get("message") or ""
+                raise ValueError(f"博查搜索出错：{code} {message}".strip())
+        pages = (data.get("data") or {}).get("webPages") or {}
+        return [
+            SearchResult(
+                title=item.get("name") or "",
+                url=item.get("url") or "",
+                snippet=item.get("summary") or item.get("snippet") or "",
+                published_at=item.get("datePublished") or None,
+            )
+            for item in pages.get("value") or []
+        ]
+
+
+class _BraveSearch:
+    name = "brave"
+
+    def __init__(self, api_key: str, base_url: str, timeout_ms: int) -> None:
+        self._api_key = api_key
+        self._base_url = base_url
+        self._timeout_ms = timeout_ms
+
+    def search(self, query: str, limit: int = 5) -> list[SearchResult]:
+        query_string = urlencode({"q": query, "count": str(limit)})
+        data = _request_json(
+            "Brave",
+            f"{self._base_url}/res/v1/web/search?{query_string}",
+            headers={
+                "Accept": "application/json",
+                "X-Subscription-Token": self._api_key,
+            },
+            timeout_ms=self._timeout_ms,
+        )
+        results = (data.get("web") or {}).get("results") or []
+        return [
+            SearchResult(
+                title=strip_tags(item.get("title") or ""),
+                url=item.get("url") or "",
+                snippet=strip_tags(item.get("description") or ""),
+                published_at=item.get("page_age") or None,
+            )
+            for item in results
+        ]
+
+
+def create_tavily_search(
+    api_key: str,
+    *,
+    base_url: str = "https://api.tavily.com",
+    timeout_ms: int = 15_000,
+) -> SearchProvider:
+    return _TavilySearch(api_key, base_url, timeout_ms)
+
+
+def create_bocha_search(
+    api_key: str,
+    *,
+    base_url: str = "https://api.bochaai.com",
+    timeout_ms: int = 15_000,
+) -> SearchProvider:
+    return _BochaSearch(api_key, base_url, timeout_ms)
+
+
+def create_brave_search(
+    api_key: str,
+    *,
+    base_url: str = "https://api.search.brave.com",
+    timeout_ms: int = 15_000,
+) -> SearchProvider:
+    return _BraveSearch(api_key, base_url, timeout_ms)
+
+
+SEARCH_PROVIDERS = ("tavily", "bocha", "brave")
+
+
+def search_provider_from_env(
+    env: Mapping[str, str] | None = None,
+) -> SearchProvider | None:
+    values = os.environ if env is None else env
+    name = values.get("SEARCH_PROVIDER")
+    if not name:
+        return None
+    if name not in SEARCH_PROVIDERS:
+        raise ValueError(
+            f"SEARCH_PROVIDER 只能是 {'、'.join(SEARCH_PROVIDERS)}，现在是 {name}"
+        )
+    key_name = f"{name.upper()}_API_KEY"
+    api_key = values.get(key_name)
+    if not api_key:
+        raise ValueError(f"SEARCH_PROVIDER 是 {name}，但没有填 {key_name}")
+    create = {
+        "tavily": create_tavily_search,
+        "bocha": create_bocha_search,
+        "brave": create_brave_search,
+    }[name]
+    return create(api_key)

@@ -208,6 +208,8 @@ def run_tool_calls(
 @dataclass
 class Page:
     content: str
+    body: str
+    footer: str
     page: int
     pages: int
 
@@ -226,12 +228,19 @@ def paginate(text: str, page: int, page_size: int) -> Page:
         raise ValueError(f"没有第 {page} 页，一共只有 {pages} 页")
     end = starts[page] if page < pages else len(text)
     body = text[starts[page - 1] : end].rstrip()
+    if pages == 1:
+        return Page(content=body, body=body, footer="", page=page, pages=pages)
     if page < pages:
         footer = f"（第 {page}/{pages} 页。用 page={page + 1} 读下一页）"
     else:
         footer = f"（第 {page}/{pages} 页，已经是最后一页）"
-    content = body if pages == 1 else f"{body}\n\n{footer}"
-    return Page(content=content, page=page, pages=pages)
+    return Page(
+        content=f"{body}\n\n{footer}",
+        body=body,
+        footer=footer,
+        page=page,
+        pages=pages,
+    )
 
 
 def truncate(text: str, max_chars: int) -> str:

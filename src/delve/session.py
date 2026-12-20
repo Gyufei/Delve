@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .agent import Agent, AgentResult
+from .agent import SYSTEM_PROMPT, Agent, AgentResult
 from .tool import ApprovalRequest, Tool, ToolResult
 from .types import Message, Model, ToolCall
 from .usage import Usage, add_usage, empty_usage
@@ -17,10 +17,18 @@ class TurnOptions:
 
 
 class Session:
-    def __init__(self, model: Model, tools: list[Tool], *, max_steps: int = 10) -> None:
+    def __init__(
+        self,
+        model: Model,
+        tools: list[Tool],
+        *,
+        max_steps: int = 10,
+        system_prompt: str = SYSTEM_PROMPT,
+    ) -> None:
         self.model = model
         self.tools = tools
         self.max_steps = max_steps
+        self.system_prompt = system_prompt
         self._messages: list[Message] = []
         self._usage = empty_usage()
         self._turns = 0
@@ -49,6 +57,7 @@ class Session:
             self.model,
             self.tools,
             max_steps=self.max_steps,
+            system_prompt=self.system_prompt,
             on_usage=on_usage,
             on_text=turn.on_text,
             on_reasoning=turn.on_reasoning,
