@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import sys
 import threading
@@ -10,12 +11,13 @@ from typing import Any, TextIO, cast
 from dotenv import load_dotenv
 
 from .agent import describe_status
+from .compact import offload_large_results
 from .context import ContextBudget, cache_stats
 from .mcp import McpHost, connect_mcp_servers, load_mcp_config
 from .prompts import RESEARCH_PROMPT, date_section
 from .providers import PROVIDERS, Provider, create_model, provider_from_env
 from .retry import ErrorKind, RetryInfo, RetryOptions, classify_error, with_retry
-from .session import Session, TurnOptions
+from .session import CompactConfig, CompactInfo, Session, TurnOptions
 from .search import SearchProvider, search_provider_from_env
 from .tool import ApprovalRequest
 from .tools import create_tools
@@ -32,6 +34,7 @@ HELP = """命令：
   /sources                   列出这次会话里搜到、读过的网页
   /mcp                       列出 MCP 服务器和它们的工具
   /context                   查看上一轮的上下文由哪些部分组成
+  /compact                   把较早的对话压缩成摘要
   /clear                     清空对话历史，开始新的话题
   /help                      显示这段说明
   /exit                      退出（也可以按 Ctrl+D）
@@ -126,20 +129,25 @@ def run_cli(
 
         return with_retry(create_model(name), RetryOptions(on_retry=on_retry))
 
-    session = Session(
-        make_model(current_provider),
+    window = (
+        context_window
+        if context_window is not None
+        else context_window_from_env()
+    )
+    # 太长的工具结果写进工作目录的 .context/results/，上下文里只放开头和文件的位置
+    tools = offload_large_results(
         [
             *create_tools(workspace, search=resolved_search, sources=sources),
             *(mcp.tools if mcp is not None else []),
         ],
+        workspace,
+    )
+    session = Session(
+        make_model(current_provider),
+        tools,
         system_prompt=RESEARCH_PROMPT,
-        budget=ContextBudget(
-            context_window=(
-                context_window
-                if context_window is not None
-                else context_window_from_env()
-            )
-        ),
+        budget=ContextBudget(context_window=window),
+        compact=CompactConfig(threshold_tokens=math.floor(window * 0.6)),
     )
     clock = now or datetime.now
 
@@ -167,6 +175,17 @@ def run_cli(
             write(f"\n要执行 {request.tool} {summarize(request.input)}\n")
             answer = ask("允许吗？(y/N) ")
             return answer is not None and answer.strip().lower() in ("y", "yes")
+
+    def describe_compact(info: CompactInfo) -> str:
+        if info.kind == "summary":
+            return (
+                f"（把较早的 {info.compacted_turns} 轮对话压缩成了摘要，"
+                f"历史从约 {info.before} 减少到 {info.after} tokens）"
+            )
+        return (
+            f"（清理了 {info.pruned} 个旧的工具输出，"
+            f"历史从约 {info.before} 减少到 {info.after} tokens）"
+        )
 
     def handle_command(text: str) -> str | None:
         nonlocal current_provider
@@ -231,6 +250,8 @@ def run_cli(
             if report.dropped_sections:
                 write(f"放不下的动态信息：{'、'.join(report.dropped_sections)}\n")
             return None
+        if command == "/compact":
+            return "compact"
         if command == "/clear":
             session.clear()
             write("已清空对话历史，开始新的对话\n")
@@ -292,6 +313,7 @@ def run_cli(
                     on_usage=count_cost,
                     confirm=confirm,
                     dynamic=[date_section(clock())],
+                    on_compact=lambda info: write(f"{describe_compact(info)}\n\n"),
                 ),
             )
             references = format_references(result.answer, sources)
@@ -340,8 +362,21 @@ def run_cli(
         if not text:
             continue
         if text.startswith("/"):
-            if handle_command(text) == "exit":
+            action = handle_command(text)
+            if action == "exit":
                 break
+            if action == "compact":
+                try:
+                    info = session.compact(force=True)
+                    write(
+                        f"{describe_compact(info)}\n"
+                        if info is not None
+                        else "对话还很短，不用压缩\n"
+                    )
+                except KeyboardInterrupt:
+                    write("\n（已中断）\n")
+                except Exception as error:
+                    write(f"压缩失败：{error}\n")
             continue
         run_turn(text)
     write(f"\n再见！{totals()}\n")

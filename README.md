@@ -59,7 +59,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] 联网搜索与读网页：搜索适配器（Tavily / 博查 / Brave）、HTML 清洗为 Markdown、网页抓取与跳转、长文分页、来源编号与引用、缓存、内网地址防护
 - [x] MCP 客户端：基于官方 `mcp` SDK 连接 stdio 与 Streamable HTTP 服务器（自动协议协商与 legacy 模式），从配置文件加载并展开环境变量，把服务器工具转换成 Agent 工具（前缀命名、结果块转换、出错与确认规则），并行连接多个服务器并容错
 - [x] 上下文工程：token 估算、按预算组装上下文与整轮裁剪历史、动态信息置于问题前、稳定前缀提高缓存命中、缓存命中率统计、`/context` 查看上下文构成、system prompt 设计
-- [ ] 长上下文维护：截断、摘要压缩、清理旧工具输出、大结果落盘只留引用
+- [x] 长上下文维护：清理旧工具输出、大结果落盘只留引用、结构化摘要压缩、关键事实保留率检查，历史超过阈值自动压缩与 `/compact` 手动压缩
 - [ ] RAG：embedding、切分策略、嵌入式向量库、元数据过滤、top-k 检索
 - [ ] 混合检索与 Agentic Search：关键词 + 向量混合、重排、查询改写
 - [ ] 记忆：短期 / 长期记忆、文件式记忆工具、会话持久化与恢复、隐私
@@ -119,7 +119,7 @@ cp .env.example .env
 uv run delve
 ```
 
-进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/context`、`/sources`、`/mcp`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。上下文每轮按 `CONTEXT_WINDOW`（默认 64000）的预算组装：system prompt 与工具定义固定在前，对话历史整轮从新往旧保留，日期作为动态信息放在问题前面，让不变的请求前缀命中提示缓存；`/context` 显示上一轮各部分的 token 估算与丢弃情况，`/cost` 显示缓存命中率。联网搜索和读取网页时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）；MCP 服务器的工具名会加上 `服务器名__工具名` 前缀，只有配置了信任（`trust`）或服务器声明只读（`readOnlyHint`）的工具才免于确认，`/mcp` 可查看各服务器的连接状态、协商出的协议版本和工具列表。`mcp.json` 的格式是 `{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`（本地服务器，可配 `env`、`cwd`）或 `{ "url": "https://...", "headers": {...} }`（远程服务器）；配置里的 `${VAR}` 会从环境变量展开，服务器可选填 `trust` 和 `protocol`（`auto` 默认 / `legacy`）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
+进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/context`、`/compact`、`/sources`、`/mcp`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。上下文每轮按 `CONTEXT_WINDOW`（默认 64000）的预算组装：system prompt 与工具定义固定在前，对话历史整轮从新往旧保留，日期作为动态信息放在问题前面，让不变的请求前缀命中提示缓存；`/context` 显示上一轮各部分的 token 估算与丢弃情况，`/cost` 显示缓存命中率。工具结果超过 4000 个字符时会写入工作目录的 `.context/results/`，上下文里只保留开头和文件位置；历史（含工具定义）超过上下文窗口的 60% 时会先清理较早几轮的长工具输出，仍超过就用模型把更早的对话按固定结构压缩成摘要，并保留最近两轮，也可以用 `/compact` 手动压缩。联网搜索和读取网页时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）；MCP 服务器的工具名会加上 `服务器名__工具名` 前缀，只有配置了信任（`trust`）或服务器声明只读（`readOnlyHint`）的工具才免于确认，`/mcp` 可查看各服务器的连接状态、协商出的协议版本和工具列表。`mcp.json` 的格式是 `{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`（本地服务器，可配 `env`、`cwd`）或 `{ "url": "https://...", "headers": {...} }`（远程服务器）；配置里的 `${VAR}` 会从环境变量展开，服务器可选填 `trust` 和 `protocol`（`auto` 默认 / `legacy`）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
 
 也可以直接执行已注册的 `delve` 命令入口，无需再写 `python -m`：
 
@@ -138,9 +138,10 @@ delve/
 ├── pyproject.toml            # 依赖：httpx、pydantic、python-dotenv、mcp
 ├── .env.example              # 环境变量模板
 ├── src/delve/
-│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、工具确认、流式打印、来源引用、/mcp、/context 与中断处理
+│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、工具确认、流式打印、来源引用、/mcp、/context、/compact 与中断处理
 │   ├── types.py              # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
 │   ├── context.py            # 上下文工程：token 估算、按预算组装与整轮裁剪历史、动态信息、缓存命中率与前缀比较
+│   ├── compact.py            # 长上下文维护：清理旧工具输出、大结果落盘、摘要压缩、关键事实保留率检查
 │   ├── prompts.py            # 研究助手的 system prompt 与日期动态信息
 │   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、长文本分页、并行执行、截断
 │   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page
@@ -156,7 +157,7 @@ delve/
 │   ├── errors.py             # ModelError / NetworkError 与响应到错误的转换
 │   ├── usage.py              # token 用量解析、单价解析、费用计算与格式化
 │   ├── agent.py              # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
-│   └── session.py            # 多轮对话会话：历史延续与清空、累计用量、中途切换模型
+│   └── session.py            # 多轮对话会话：历史延续与清空、累计用量、中途切换模型、历史自动压缩
 └── tests/                    # 离线测试（后续补充）
 ```
 

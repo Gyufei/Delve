@@ -1,7 +1,14 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from .agent import SYSTEM_PROMPT, Agent, AgentResult
+from .compact import (
+    PruneOptions,
+    compact_history,
+    history_tokens,
+    prune_tool_outputs,
+)
 from .context import (
     ContextBudget,
     ContextParts,
@@ -15,6 +22,22 @@ from .usage import Usage, add_usage, empty_usage
 
 
 @dataclass
+class CompactInfo:
+    kind: Literal["prune", "summary"]
+    before: int
+    after: int
+    pruned: int
+    compacted_turns: int
+
+
+@dataclass
+class CompactConfig:
+    threshold_tokens: int
+    keep_recent_turns: int = 2
+    model: Model | None = None
+
+
+@dataclass
 class TurnOptions:
     on_usage: Callable[[Usage], None] | None = None
     on_text: Callable[[str], None] | None = None
@@ -22,6 +45,7 @@ class TurnOptions:
     on_tool_call: Callable[[ToolCall, ToolResult], None] | None = None
     confirm: Callable[[ApprovalRequest], bool] | None = None
     dynamic: list[DynamicSection] | None = None
+    on_compact: Callable[[CompactInfo], None] | None = None
 
 
 class Session:
@@ -33,16 +57,19 @@ class Session:
         max_steps: int = 10,
         system_prompt: str = SYSTEM_PROMPT,
         budget: ContextBudget | None = None,
+        compact: CompactConfig | None = None,
     ) -> None:
         self.model = model
         self.tools = tools
         self.max_steps = max_steps
         self.system_prompt = system_prompt
         self.budget = budget
+        self._compact_config = compact
         self._messages: list[Message] = []
         self._usage = empty_usage()
         self._turns = 0
         self._last_context: ContextReport | None = None
+        self._compactions = 0
 
     @property
     def messages(self) -> list[Message]:
@@ -60,8 +87,56 @@ class Session:
     def last_context(self) -> ContextReport | None:
         return self._last_context
 
+    @property
+    def compactions(self) -> int:
+        return self._compactions
+
+    def compact(self, *, force: bool = False) -> CompactInfo | None:
+        config = self._compact_config
+        threshold = config.threshold_tokens if config is not None else 0
+        keep_recent = config.keep_recent_turns if config is not None else 2
+        model = (
+            config.model
+            if config is not None and config.model is not None
+            else self.model
+        )
+        before = history_tokens(self._messages, self.tools)
+        if not force and before <= threshold:
+            return None
+        pruned = prune_tool_outputs(
+            self._messages, PruneOptions(keep_recent_turns=keep_recent)
+        )
+        next_messages = pruned.messages
+        kind: Literal["prune", "summary"] = "prune"
+        compacted_turns = 0
+        if force or history_tokens(next_messages, self.tools) > threshold:
+            result = compact_history(
+                next_messages, model, keep_recent_turns=keep_recent
+            )
+            if result.usage is not None:
+                self._usage = add_usage(self._usage, result.usage)
+            if result.compacted_turns > 0:
+                next_messages = result.messages
+                kind = "summary"
+                compacted_turns = result.compacted_turns
+        if pruned.pruned == 0 and compacted_turns == 0:
+            return None
+        self._messages = next_messages
+        self._compactions += 1
+        return CompactInfo(
+            kind=kind,
+            before=before,
+            after=history_tokens(next_messages, self.tools),
+            pruned=pruned.pruned,
+            compacted_turns=compacted_turns,
+        )
+
     def send(self, text: str, options: TurnOptions | None = None) -> AgentResult:
         turn = options or TurnOptions()
+        if self._compact_config is not None:
+            info = self.compact()
+            if info is not None and turn.on_compact is not None:
+                turn.on_compact(info)
         question = text
         history: list[Message] = self._messages
         report: ContextReport | None = None
