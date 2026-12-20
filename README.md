@@ -55,7 +55,7 @@ delve 是一个纯代码实现的 Python Agent 项目。包含一个完整的 Ag
 
 - [x] 工具设计规范：工具名纠错提示、参数要求说明、长文本分页、精简结果格式、文献库示例工具与对比评估
 - [x] 联网搜索与读网页：搜索适配器（Tavily / 博查 / Brave）、HTML 清洗为 Markdown、网页抓取与跳转、长文分页、来源编号与引用、缓存、内网地址防护
-- [ ] MCP 客户端：从配置加载 MCP 服务器，stdio 与 Streamable HTTP，工具 / 资源 / 提示
+- [x] MCP 客户端：从配置文件加载 MCP 服务器、展开环境变量，手写 stdio 与 Streamable HTTP 传输、JSON-RPC 消息与新旧协议协商，把服务器工具转换成 Agent 工具（前缀命名、结果块转换、出错与确认规则），并行连接多个服务器并容错
 - [ ] MCP 服务器：无状态设计、schema 与结构化结果、日志规范
 - [ ] 上下文工程：按 token 预算组装上下文、稳定内容前置提高缓存命中、system prompt 设计
 - [ ] 长上下文维护：截断、摘要压缩、清理旧工具输出、大结果落盘只留引用
@@ -113,11 +113,12 @@ cp .env.example .env
 # 可选填 OPENAI_PRICE（格式「输入,缓存命中的输入,输出」，元/百万 token）
 # 也可填入 ANTHROPIC_* 并设置 MODEL_PROVIDER=anthropic，切换到 Anthropic 兼容接口
 # 可选：设置 SEARCH_PROVIDER（tavily / bocha / brave）和对应的 *_API_KEY 开启联网搜索
+# 可选：把 MCP 服务器配置写到 mcp.json（或用 MCP_CONFIG 指定路径），启动时会连接并加载它们的工具
 
 uv run delve
 ```
 
-进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/sources`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。联网搜索和读取网页时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
+进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/sources`、`/mcp`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。联网搜索和读取网页时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）；MCP 服务器的工具名会加上 `服务器名__工具名` 前缀，只有配置了信任（`trust`）或服务器声明只读（`readOnlyHint`）的工具才免于确认，`/mcp` 可查看各服务器的连接状态、协商出的协议版本和工具列表。`mcp.json` 的格式是 `{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`（本地服务器，可配 `env`、`cwd`）或 `{ "url": "https://...", "headers": {...} }`（远程服务器）；配置里的 `${VAR}` 会从环境变量展开，服务器可选填 `trust` 和 `protocol`（`auto` 默认 / `legacy`）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
 
 也可以直接执行已注册的 `delve` 命令入口，无需再写 `python -m`：
 
@@ -142,10 +143,11 @@ delve/
 ├── pyproject.toml            # 依赖：httpx、pydantic、python-dotenv
 ├── .env.example              # 环境变量模板
 ├── src/delve/
-│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、工具确认、流式打印、来源引用与中断处理
+│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、工具确认、流式打印、来源引用、/mcp 与中断处理
 │   ├── types.py              # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
-│   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、错误引导、长文本分页、并行执行、截断
+│   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、长文本分页、并行执行、截断
 │   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page 及文献库示例工具
+│   ├── mcp.py                # MCP 客户端：配置解析与环境变量展开、手写 stdio / Streamable HTTP 传输、协议协商、工具转换与多服务器连接
 │   ├── html.py               # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
 │   ├── search.py             # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
 │   ├── web.py                # 网页抓取、编码识别、内网地址检查、缓存、来源登记、网页工具与引用整理

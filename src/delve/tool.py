@@ -27,6 +27,7 @@ class Tool:
     schema: type[BaseModel]
     execute: Callable[[Any, ToolContext], Any]
     requires_approval: bool | Callable[[Any], bool] = False
+    parameters: dict[str, Any] | None = None
 
 
 @dataclass
@@ -53,8 +54,11 @@ def define_tool(
 
 
 def to_tool_definition(tool: Tool) -> dict[str, Any]:
-    parameters = tool.schema.model_json_schema()
-    parameters.pop("$schema", None)
+    if tool.parameters is not None:
+        parameters = tool.parameters
+    else:
+        parameters = tool.schema.model_json_schema()
+        parameters.pop("$schema", None)
     return {
         "type": "function",
         "function": {

@@ -8,6 +8,7 @@ from typing import Any, TextIO, cast
 from dotenv import load_dotenv
 
 from .agent import describe_status
+from .mcp import McpHost, connect_mcp_servers, load_mcp_config
 from .providers import PROVIDERS, Provider, create_model, provider_from_env
 from .retry import ErrorKind, RetryInfo, RetryOptions, classify_error, with_retry
 from .session import Session, TurnOptions
@@ -24,6 +25,7 @@ HELP = """命令：
   /model [openai|anthropic]  查看或切换协议，对话历史保留
   /cost                      查看这次会话的用量和花费
   /sources                   列出这次会话里搜到、读过的网页
+  /mcp                       列出 MCP 服务器和它们的工具
   /clear                     清空对话历史，开始新的话题
   /help                      显示这段说明
   /exit                      退出（也可以按 Ctrl+D）
@@ -67,6 +69,7 @@ def run_cli(
     workspace: str,
     provider: Provider | None = None,
     search: SearchProvider | None | object = _UNSET,
+    mcp: McpHost | None = None,
 ) -> Session:
     def write(text: str) -> None:
         output_stream.write(text)
@@ -104,7 +107,10 @@ def run_cli(
 
     session = Session(
         make_model(current_provider),
-        create_tools(workspace, search=resolved_search, sources=sources),
+        [
+            *create_tools(workspace, search=resolved_search, sources=sources),
+            *(mcp.tools if mcp is not None else []),
+        ],
         system_prompt=RESEARCH_PROMPT,
     )
 
@@ -154,6 +160,25 @@ def run_cli(
                 write(f"{lines}\n")
             else:
                 write("还没有搜到或读过网页\n")
+            return None
+        if command == "/mcp":
+            if mcp is None or not mcp.servers:
+                write(
+                    "没有配置 MCP 服务器。在 mcp.json 里配置，或者用环境变量 MCP_CONFIG 指定配置文件\n"
+                )
+                return None
+            for server in mcp.servers:
+                if server.status == "failed":
+                    write(
+                        f"✗ {server.name}：连接失败，{server.error or '未知原因'}\n"
+                    )
+                    continue
+                info = server.server_info or "未知"
+                version = server.protocol_version or "未知"
+                names = "、".join(server.tools) or "没有工具"
+                write(f"✓ {server.name}（{info}，协议 {version}）：{names}\n")
+                if server.error:
+                    write(f"  {server.error}\n")
             return None
         if command == "/clear":
             session.clear()
@@ -246,6 +271,12 @@ def run_cli(
         f"delve · {session.model.name} · {search_info} · 工作目录 {workspace}\n"
         "输入 /help 查看命令\n"
     )
+    if mcp is not None and mcp.servers:
+        ok = sum(1 for server in mcp.servers if server.status == "connected")
+        hint = "（用 /mcp 查看原因）" if ok < len(mcp.servers) else ""
+        write(
+            f"MCP 服务器：连上了 {ok}/{len(mcp.servers)} 个，共 {len(mcp.tools)} 个工具{hint}\n"
+        )
     while True:
         try:
             line = ask("\n你 > ")
@@ -270,4 +301,11 @@ def main() -> None:
     load_dotenv(Path(__file__).resolve().parent / ".env")
     workspace = Path(os.environ.get("AGENT_WORKSPACE") or "workspace").resolve()
     workspace.mkdir(parents=True, exist_ok=True)
-    run_cli(sys.stdin, sys.stdout, str(workspace))
+    config_path = os.environ.get("MCP_CONFIG") or "mcp.json"
+    config = load_mcp_config(config_path)
+    mcp = connect_mcp_servers(config) if config is not None else None
+    try:
+        run_cli(sys.stdin, sys.stdout, str(workspace), mcp=mcp)
+    finally:
+        if mcp is not None:
+            mcp.close()
