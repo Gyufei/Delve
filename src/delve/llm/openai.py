@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from .errors import ModelError, NetworkError, to_model_error
 from .sse import parse_sse
-from .types import (
+from ..core.types import (
     AssistantMessage,
     ChatOptions,
     ChatRequest,
@@ -17,7 +17,7 @@ from .types import (
     ToolCall,
     to_api_dict,
 )
-from .usage import Usage, empty_usage, parse_usage
+from ..core.usage import Usage, empty_usage, parse_usage
 
 
 class OpenAIConfig(BaseModel):

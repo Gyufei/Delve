@@ -5,7 +5,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from ..errors import to_model_error
+from ..llm.errors import to_model_error
 
 
 @dataclass

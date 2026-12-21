@@ -5,7 +5,7 @@ from typing import Any, Protocol
 from mcp import types as mcp_types
 from pydantic import RootModel
 
-from ..tool import Tool
+from ...core.tool import Tool
 
 MAX_TOOL_NAME = 64
 

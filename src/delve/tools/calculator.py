@@ -1,6 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..tool import ToolContext, define_tool
+from ..core.tool import ToolContext, define_tool
 from .math import evaluate
 
 

@@ -7,7 +7,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from ..providers import create_model, provider_from_env
+from ..llm.providers import create_model, provider_from_env
 from .embeddings import create_openai_embedder, embedding_config_from_env
 from .hybrid import create_retriever
 from .indexer import index_directory

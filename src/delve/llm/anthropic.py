@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from .errors import ModelError, NetworkError, to_model_error
 from .sse import parse_sse
-from .types import (
+from ..core.types import (
     AssistantMessage,
     ChatOptions,
     ChatRequest,
@@ -20,7 +20,7 @@ from .types import (
     ToolCallFunction,
     ToolChoice,
 )
-from .usage import Usage
+from ..core.usage import Usage
 
 
 class AnthropicConfig(BaseModel):

@@ -4,7 +4,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from ..types import ChatRequest, Model, SystemMessage, UserMessage
+from ..core.types import ChatRequest, Model, SystemMessage, UserMessage
 from .vector_store import SearchHit
 
 RERANK_PROMPT = """你负责给检索结果排序。用户会给出一个问题和几段编号的资料。

@@ -1,10 +1,10 @@
 from collections.abc import Callable
 
-from ..mcp import McpHost
-from ..providers import PROVIDERS, Provider
-from ..session import Session
-from ..types import Model
-from ..web import SourceRegistry
+from ..core.session import Session
+from ..core.types import Model
+from ..integrations.mcp import McpHost
+from ..integrations.web import SourceRegistry
+from ..llm.providers import PROVIDERS, Provider
 
 HELP = """命令：
   /model [openai|anthropic]  查看或切换协议，对话历史保留

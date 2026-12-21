@@ -1,4 +1,4 @@
-from ..types import ChatRequest, Model, SystemMessage, UserMessage
+from ..core.types import ChatRequest, Model, SystemMessage, UserMessage
 from .hybrid import Retriever, SearchMode, reciprocal_rank_fusion
 from .rerank import extract_json
 from .vector_store import SearchHit

@@ -11,7 +11,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
-from ..tool import Tool
+from ...core.tool import Tool
 from .config import McpServerConfig, McpServerStatus
 from .tools import wrap_mcp_tool
 

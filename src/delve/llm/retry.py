@@ -10,7 +10,7 @@ from typing import Any, Literal
 import httpx
 
 from .errors import ModelError, NetworkError
-from .types import ChatOptions, ChatRequest, ChatResult, Model
+from ..core.types import ChatOptions, ChatRequest, ChatResult, Model
 
 ErrorKind = Literal[
     "rate_limit",

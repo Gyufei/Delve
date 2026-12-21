@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import dataclass, field
 
-from ..tool import Tool
+from ...core.tool import Tool
 from .client import (
     DEFAULT_TIMEOUT_MS,
     _Failed,

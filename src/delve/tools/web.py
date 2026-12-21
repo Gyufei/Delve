@@ -2,12 +2,12 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..search import SearchProvider, SearchResult
-from ..text import paginate
-from ..tool import Tool, ToolContext, define_tool
-from .cache import create_cache
-from .fetch import fetch_page
-from .sources import Source, SourceRegistry
+from ..core.text import paginate
+from ..core.tool import Tool, ToolContext, define_tool
+from ..integrations.search import SearchProvider, SearchResult
+from ..integrations.web.cache import create_cache
+from ..integrations.web.fetch import fetch_page
+from ..integrations.web.sources import Source, SourceRegistry
 
 
 class WebSearchInput(BaseModel):

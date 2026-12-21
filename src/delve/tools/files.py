@@ -2,8 +2,8 @@ import os
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..text import truncate
-from ..tool import Tool, ToolContext, define_tool
+from ..core.text import truncate
+from ..core.tool import Tool, ToolContext, define_tool
 
 MAX_READ_CHARS = 20_000
 

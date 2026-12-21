@@ -17,11 +17,12 @@ uv run delve
 
 ## 关键约束
 
-- 模型协议适配分别放在 `openai.py`、`anthropic.py`，由 `providers.py` 按协议创建。新增协议时实现 `Model` 接口并注册到 `PROVIDERS`。
+- 模型协议适配分别放在 `llm/openai.py`、`llm/anthropic.py`，由 `llm/providers.py` 按协议创建。新增协议时实现 `Model` 接口并注册到 `PROVIDERS`。
 - 模型配置只在程序入口读取，Agent 通过构造函数接收注入的 `Model`，不要在 Agent 循环内部读取环境变量。
-- SSE 解析放在 `sse.py`；用量与费用计算放在 `usage.py`；错误分类与重试放在 `errors.py` / `retry.py`，重试只包裹模型调用，不重复执行工具。
-- 工具定义、参数校验、审批和并行执行放在 `tool.py` / `tools/`。有副作用的工具执行前需要用户确认且默认拒绝；文件工具的读写范围限制在 `AGENT_WORKSPACE`。
-- MCP 的传输、协议协商与 JSON-RPC 消息交给官方 `mcp` SDK；`mcp/` 保留配置解析、环境变量展开、工具转换、审批规则、多服务器状态与容错。
+- SSE 解析放在 `llm/sse.py`；用量与费用计算放在 `core/usage.py`；错误分类与重试放在 `llm/errors.py` / `llm/retry.py`，重试只包裹模型调用，不重复执行工具。
+- 工具定义、参数校验、审批和并行执行放在 `core/tool.py` / `tools/`。有副作用的工具执行前需要用户确认且默认拒绝；文件工具的读写范围限制在 `AGENT_WORKSPACE`。
+- MCP 的传输、协议协商与 JSON-RPC 消息交给官方 `mcp` SDK；`integrations/mcp/` 保留配置解析、环境变量展开、工具转换、审批规则、多服务器状态与容错。
+- 分层约定：`core/` 只依赖自身；`llm/`、`tools/`、`integrations/`、`rag/` 依赖 `core/`；只有 `cli/` 负责读取环境变量并装配各层。
 - 功能按小步、独立、可插拔的方式实现，避免为假设需求提前抽象。
 - 面向用户的 CLI 文案使用中文；注释只解释不明显的约束或原因。
 

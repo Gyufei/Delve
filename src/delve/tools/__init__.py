@@ -1,9 +1,10 @@
-from ..search import SearchProvider
-from ..tool import Tool
-from ..web import SourceRegistry, create_web_tools
+from ..core.tool import Tool
+from ..integrations.search import SearchProvider
+from ..integrations.web import SourceRegistry
 from .calculator import calculator
 from .files import create_file_tools
 from .http import http_request
+from .web import create_web_tools
 
 
 def create_tools(

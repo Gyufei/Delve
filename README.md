@@ -155,33 +155,36 @@ uv run python -m delve.rag.eval <文档目录> <问答集.json> [k]
 
 ```
 delve/
-├── pyproject.toml            # 依赖：httpx、pydantic、python-dotenv、mcp
+├── pyproject.toml            # 依赖：httpx、jieba、pydantic、python-dotenv、mcp
 ├── .env.example              # 环境变量模板
 ├── src/delve/
 │   ├── __init__.py / __main__.py            # 入口，转发到 cli.main
 │   ├── cli/                  # 命令行交互：app.py（入口装配、会话循环与中断处理）、commands.py（/model /cost /context /compact /sources /mcp /clear 等命令）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
-│   ├── types.py              # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
-│   ├── context.py            # 上下文工程：token 估算、按预算组装与整轮裁剪历史、动态信息
-│   ├── diagnostics.py        # 观测辅助：缓存命中率统计、请求前缀差异比较
-│   ├── compact/              # 长上下文维护：prune.py（清理旧工具输出与历史 token 统计）、summary.py（摘要压缩）、retention.py（关键事实保留率检查）
-│   ├── prompts.py            # 默认 system prompt、研究助手 system prompt 与日期动态信息
-│   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、并行执行、长结果落盘
-│   ├── text.py               # 文本辅助：长文本分页（paginate）与截断（truncate）
-│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page、docs（search_docs / grep_docs / read_doc）
-│   ├── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、重排（rerank.py）、查询改写（rewrite.py）、grep（grep.py）、评估对比（eval.py）、增量索引与检索命令行（indexer.py）
-│   ├── mcp/                  # MCP 客户端接入：config.py（配置解析与环境变量展开）、tools.py（工具转换与审批规则）、client.py（基于官方 SDK 管理 stdio / Streamable HTTP 连接）、host.py（多服务器状态与容错）
-│   ├── html.py               # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
-│   ├── search.py             # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
-│   ├── web/                  # 网页能力：cache.py（带过期时间的缓存）、sources.py（来源登记）、fetch.py（抓取、编码识别、内网地址检查）、tools.py（网页工具）、references.py（引用整理）
-│   ├── openai.py             # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
-│   ├── anthropic.py          # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算
-│   ├── providers.py          # 按协议创建模型：create_model()、provider_from_env()
-│   ├── retry.py              # 错误分类与重试包装：with_retry()、退避、Retry-After、单次调用超时
-│   ├── sse.py                # 手写 SSE 解析器
-│   ├── errors.py             # ModelError / NetworkError 与响应到错误的转换
-│   ├── usage.py              # token 用量解析、单价解析、费用计算与格式化
-│   ├── agent.py              # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
-│   └── session.py            # 多轮对话会话：历史延续与清空、累计用量、中途切换模型、历史自动压缩
+│   ├── core/                 # Agent 核心（只依赖自身）
+│   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
+│   │   ├── session.py        # 多轮对话会话：历史延续与清空、累计用量、中途切换模型、历史自动压缩
+│   │   ├── tool.py           # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、并行执行、长结果落盘
+│   │   ├── context.py        # 上下文工程：token 估算、按预算组装与整轮裁剪历史、动态信息
+│   │   ├── compact/          # 长上下文维护：prune.py（清理旧工具输出与历史 token 统计）、summary.py（摘要压缩）、retention.py（关键事实保留率检查）
+│   │   ├── types.py          # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
+│   │   ├── usage.py          # token 用量解析、单价解析、费用计算与格式化
+│   │   ├── prompts.py        # 默认 system prompt、研究助手 system prompt 与日期动态信息
+│   │   ├── text.py           # 文本辅助：长文本分页（paginate）与截断（truncate）
+│   │   └── diagnostics.py    # 观测辅助：缓存命中率统计、请求前缀差异比较
+│   ├── llm/                  # 模型协议层：
+│   │   ├── openai.py         # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
+│   │   ├── anthropic.py      # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算
+│   │   ├── providers.py      # 按协议创建模型：create_model()、provider_from_env()
+│   │   ├── retry.py          # 错误分类与重试包装：with_retry()、退避、Retry-After、单次调用超时
+│   │   ├── sse.py            # 手写 SSE 解析器
+│   │   └── errors.py         # ModelError / NetworkError 与响应到错误的转换
+│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、docs（search_docs / grep_docs / read_doc）
+│   ├── integrations/         # 外部接入：
+│   │   ├── mcp/              # 配置解析与环境变量展开（config.py）、工具转换与审批规则（tools.py）、官方 SDK 连接（client.py）、多服务器状态与容错（host.py）
+│   │   ├── web/              # 带过期时间的缓存（cache.py）、来源登记（sources.py）、抓取与内网地址检查（fetch.py）、引用整理（references.py）
+│   │   ├── search.py         # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
+│   │   └── html.py           # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
+│   └── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、重排（rerank.py）、查询改写（rewrite.py）、grep（grep.py）、评估对比（eval.py）、增量索引与检索命令行（indexer.py）
 └── tests/                    # 离线测试（后续补充）
 ```
 

@@ -8,19 +8,19 @@ from typing import TextIO, cast
 
 from dotenv import load_dotenv
 
-from ..agent import describe_status
-from ..context import ContextBudget
-from ..mcp import McpHost, connect_mcp_servers, load_mcp_config
-from ..prompts import RESEARCH_PROMPT, date_section
-from ..providers import Provider, create_model, provider_from_env
-from ..retry import RetryInfo, RetryOptions, classify_error, with_retry
-from ..search import SearchProvider, search_provider_from_env
-from ..session import CompactConfig, Session, TurnOptions
-from ..tool import ApprovalRequest, offload_large_results
+from ..core.agent import describe_status
+from ..core.context import ContextBudget
+from ..core.prompts import RESEARCH_PROMPT, date_section
+from ..core.session import CompactConfig, Session, TurnOptions
+from ..core.tool import ApprovalRequest, offload_large_results
+from ..core.types import Model
+from ..core.usage import Usage, calc_cost, format_usage
+from ..integrations.mcp import McpHost, connect_mcp_servers, load_mcp_config
+from ..integrations.search import SearchProvider, search_provider_from_env
+from ..integrations.web import create_source_registry, format_references
+from ..llm.providers import Provider, create_model, provider_from_env
+from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
 from ..tools import create_tools
-from ..types import Model
-from ..usage import Usage, calc_cost, format_usage
-from ..web import create_source_registry, format_references
 from .commands import CommandHandler
 from .config import (
     context_window_from_env,

@@ -3,7 +3,7 @@ from typing import Literal
 
 from .anthropic import create_anthropic_model
 from .openai import create_openai_model
-from .types import Model
+from ..core.types import Model
 
 Provider = Literal["openai", "anthropic"]
 PROVIDERS: list[Provider] = ["openai", "anthropic"]
