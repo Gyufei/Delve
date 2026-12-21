@@ -7,7 +7,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 ## 核心特点：模型调用与 Agent 逻辑纯代码实现
 
 本项目刻意**不引入 OpenAI / Anthropic 官方 SDK，也不用 LangChain、LlamaIndex、LangGraph、CrewAI 等 Agent 框架**。
-运行时只依赖通用基础库:
+运行时只依赖通用基础库和相关外围依赖:
 
 | 依赖 | 用途 | 替代了什么 |
 |---|---|---|
@@ -15,6 +15,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 | `pydantic` | 消息、请求、响应的数据模型与校验 | SDK 里的类型定义 |
 | `python-dotenv` | 加载 `.env` | 框架自带的配置加载 |
 | `mcp` | MCP 官方 Python SDK：stdio / Streamable HTTP 传输、协议协商与消息收发 | 手写 MCP 传输与协议适配层 |
+| `jieba` | 中文分词，用于 BM25 关键词检索 | 自写的中文词典与分词逻辑 |
 
 其余全部自己写：
 
@@ -61,9 +62,9 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] 上下文工程：token 估算、按预算组装上下文与整轮裁剪历史、动态信息置于问题前、稳定前缀提高缓存命中、缓存命中率统计、`/context` 查看上下文构成、system prompt 设计
 - [x] 长上下文维护：清理旧工具输出、大结果落盘只留引用、结构化摘要压缩、关键事实保留率检查，历史超过阈值自动压缩与 `/compact` 手动压缩
 - [x] RAG：embedding 客户端（分批发送、按 index 排序、沿用 OPENAI_* 配置）、按标题与段落切分并支持重叠硬切、JSON 持久化的暴力向量库（余弦相似度、元数据过滤、minScore、top-k）、按内容哈希增量建索引与检索命令行
-- [x] 混合检索与 Agentic Search：BM25 关键词检索、RRF 按名次融合、向量 / 关键词 / 混合三种检索方式、重排接口与对话模型重排、查询改写与多查询融合、grep 逐行查找、`search_docs` / `grep_docs` / `read_doc` 工具与文档来源登记、recall@k / MRR 评估对比
+- [x] 混合检索与 Agentic Search：BM25 关键词检索（jieba 中文分词）、RRF 按名次融合、向量 / 关键词 / 混合三种检索方式、重排接口与对话模型重排、查询改写与多查询融合、grep 逐行查找、`search_docs` / `grep_docs` / `read_doc` 工具与文档来源登记、recall@k / MRR 评估对比
 - [ ] 记忆：短期 / 长期记忆、文件式记忆工具、会话持久化与恢复、隐私
-- [ ] 研究型 Agent：搜索 + 读网页 + 文档检索 + 记忆，带引用作答
+- [ ] 组装：搜索 + 读网页 + 文档检索 + 记忆，带引用作答
 
 ### 复杂任务
 
@@ -157,18 +158,21 @@ delve/
 ├── pyproject.toml            # 依赖：httpx、pydantic、python-dotenv、mcp
 ├── .env.example              # 环境变量模板
 ├── src/delve/
-│   ├── __init__.py / __main__.py / cli.py   # 命令行入口：加载 .env、交互式多轮对话与命令、工具确认、流式打印、来源引用、/mcp、/context、/compact 与中断处理
+│   ├── __init__.py / __main__.py            # 入口，转发到 cli.main
+│   ├── cli/                  # 命令行交互：app.py（入口装配、会话循环与中断处理）、commands.py（/model /cost /context /compact /sources /mcp /clear 等命令）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
 │   ├── types.py              # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
-│   ├── context.py            # 上下文工程：token 估算、按预算组装与整轮裁剪历史、动态信息、缓存命中率与前缀比较
-│   ├── compact.py            # 长上下文维护：清理旧工具输出、大结果落盘、摘要压缩、关键事实保留率检查
-│   ├── prompts.py            # 研究助手的 system prompt 与日期动态信息
-│   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、长文本分页、并行执行、截断
+│   ├── context.py            # 上下文工程：token 估算、按预算组装与整轮裁剪历史、动态信息
+│   ├── diagnostics.py        # 观测辅助：缓存命中率统计、请求前缀差异比较
+│   ├── compact/              # 长上下文维护：prune.py（清理旧工具输出与历史 token 统计）、summary.py（摘要压缩）、retention.py（关键事实保留率检查）
+│   ├── prompts.py            # 默认 system prompt、研究助手 system prompt 与日期动态信息
+│   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、并行执行、长结果落盘
+│   ├── text.py               # 文本辅助：长文本分页（paginate）与截断（truncate）
 │   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page、docs（search_docs / grep_docs / read_doc）
-│   ├── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py）、混合检索与 RRF（hybrid.py）、重排（rerank.py）、查询改写（rewrite.py）、grep（grep.py）、评估对比（eval.py）、增量索引与检索命令行（indexer.py）
-│   ├── mcp.py                # MCP 客户端接入：配置解析与环境变量展开、基于官方 SDK 管理 stdio / Streamable HTTP 连接、工具转换与多服务器状态
+│   ├── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、重排（rerank.py）、查询改写（rewrite.py）、grep（grep.py）、评估对比（eval.py）、增量索引与检索命令行（indexer.py）
+│   ├── mcp/                  # MCP 客户端接入：config.py（配置解析与环境变量展开）、tools.py（工具转换与审批规则）、client.py（基于官方 SDK 管理 stdio / Streamable HTTP 连接）、host.py（多服务器状态与容错）
 │   ├── html.py               # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
 │   ├── search.py             # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
-│   ├── web.py                # 网页抓取、编码识别、内网地址检查、缓存、来源登记、网页工具与引用整理
+│   ├── web/                  # 网页能力：cache.py（带过期时间的缓存）、sources.py（来源登记）、fetch.py（抓取、编码识别、内网地址检查）、tools.py（网页工具）、references.py（引用整理）
 │   ├── openai.py             # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
 │   ├── anthropic.py          # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算
 │   ├── providers.py          # 按协议创建模型：create_model()、provider_from_env()

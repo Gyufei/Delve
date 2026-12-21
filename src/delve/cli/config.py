@@ -1,0 +1,34 @@
+import os
+from pathlib import Path
+
+from ..providers import Provider
+from ..usage import Price, parse_price
+
+DEFAULT_CONTEXT_WINDOW = 64_000
+
+
+def price_of(provider: Provider) -> Price | None:
+    return parse_price(
+        os.environ.get("ANTHROPIC_PRICE" if provider == "anthropic" else "OPENAI_PRICE")
+    )
+
+
+def context_window_from_env() -> int:
+    raw = os.environ.get("CONTEXT_WINDOW", "").strip()
+    if not raw:
+        return DEFAULT_CONTEXT_WINDOW
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        raise ValueError(f"CONTEXT_WINDOW 要是正整数，现在填的是：{raw}")
+    return value
+
+
+def workspace_dir_from_env() -> Path:
+    return Path(os.environ.get("AGENT_WORKSPACE") or "workspace").resolve()
+
+
+def mcp_config_from_env() -> str:
+    return os.environ.get("MCP_CONFIG") or "mcp.json"

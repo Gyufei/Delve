@@ -1,4 +1,7 @@
+import itertools
 import json
+import os
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -209,45 +212,48 @@ def run_tool_calls(
         return list(pool.map(lambda call: run_tool_call(tools, call, context), calls))
 
 
-@dataclass
-class Page:
-    content: str
-    body: str
-    footer: str
-    page: int
-    pages: int
+_OFFLOAD_COUNTER = itertools.count(1)
 
 
-def paginate(text: str, page: int, page_size: int) -> Page:
-    starts = [0]
-    while len(text) - starts[-1] > page_size:
-        start = starts[-1]
-        newline = text.rfind("\n", start, start + page_size + 1)
-        if newline > start + page_size / 2:
-            starts.append(newline + 1)
-        else:
-            starts.append(start + page_size)
-    pages = len(starts)
-    if not isinstance(page, int) or isinstance(page, bool) or page < 1 or page > pages:
-        raise ValueError(f"没有第 {page} 页，一共只有 {pages} 页")
-    end = starts[page] if page < pages else len(text)
-    body = text[starts[page - 1] : end].rstrip()
-    if pages == 1:
-        return Page(content=body, body=body, footer="", page=page, pages=pages)
-    if page < pages:
-        footer = f"（第 {page}/{pages} 页。用 page={page + 1} 读下一页）"
-    else:
-        footer = f"（第 {page}/{pages} 页，已经是最后一页）"
-    return Page(
-        content=f"{body}\n\n{footer}",
-        body=body,
-        footer=footer,
-        page=page,
-        pages=pages,
-    )
+def offload_large_results(
+    tools: list[Tool], workspace: str, *, max_chars: int = 4000, preview_chars: int = 800
+) -> list[Tool]:
+    """结果太长时写进工作目录的 .context/results/，上下文里只保留开头和文件位置"""
 
+    def wrap(tool: Tool) -> Tool:
+        original = tool.execute
 
-def truncate(text: str, max_chars: int) -> str:
-    if len(text) <= max_chars:
-        return text
-    return f"{text[:max_chars]}\n……（内容太长，只保留了前 {max_chars} 个字符，共 {len(text)} 个字符）"
+        def execute(input: Any, context: ToolContext) -> Any:
+            output = original(input, context)
+            if output is None:
+                return None
+            if isinstance(output, str):
+                text = output
+            else:
+                text = json.dumps(output, ensure_ascii=False, separators=(",", ":"))
+            if len(text) <= max_chars:
+                return output
+            relative = (
+                f".context/results/{tool.name}-{int(time.time() * 1000)}-"
+                f"{next(_OFFLOAD_COUNTER)}.md"
+            )
+            full = os.path.join(workspace, relative)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as file:
+                file.write(text)
+            return (
+                f"{text[:preview_chars]}\n……\n"
+                f"（结果太长，共 {len(text)} 个字符，完整内容已保存到 {relative}。"
+                "需要后面的内容时，用 read_file 读这个文件）"
+            )
+
+        return Tool(
+            name=tool.name,
+            description=tool.description,
+            schema=tool.schema,
+            execute=execute,
+            requires_approval=tool.requires_approval,
+            parameters=tool.parameters,
+        )
+
+    return [wrap(tool) for tool in tools]

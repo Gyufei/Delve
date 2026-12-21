@@ -8,7 +8,8 @@ from ..rag.grep import GrepOptions, grep_docs
 from ..rag.hybrid import Retriever, SearchMode
 from ..rag.rerank import Reranker
 from ..rag.vector_store import SearchHit
-from ..tool import Tool, ToolContext, define_tool, paginate
+from ..text import paginate
+from ..tool import Tool, ToolContext, define_tool
 from ..web import SourceRegistry
 from .files import ensure_real_inside, resolve_inside
 

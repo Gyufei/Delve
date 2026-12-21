@@ -4,7 +4,8 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..tool import Tool, ToolContext, define_tool, truncate
+from ..text import truncate
+from ..tool import Tool, ToolContext, define_tool
 
 
 class HttpRequestInput(BaseModel):

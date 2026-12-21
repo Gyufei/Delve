@@ -2,6 +2,8 @@ from datetime import datetime
 
 from .context import DynamicSection
 
+SYSTEM_PROMPT = "你是一个能使用工具的助手。能用工具得到准确结果时就用工具，不要猜。"
+
 # 固定不变，不放日期等会变的内容，才能一直命中提示缓存
 RESEARCH_PROMPT = """你是一个研究助手，帮用户查资料、核实信息、整理结论。你能使用工具搜索网页、读网页、计算、读写工作目录里的文件。
 

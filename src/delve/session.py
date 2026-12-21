@@ -2,7 +2,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from .agent import SYSTEM_PROMPT, Agent, AgentResult
+from .agent import Agent, AgentResult
 from .compact import (
     PruneOptions,
     compact_history,
@@ -16,6 +16,7 @@ from .context import (
     DynamicSection,
     build_context,
 )
+from .prompts import SYSTEM_PROMPT
 from .tool import ApprovalRequest, Tool, ToolResult, to_tool_definition
 from .types import Message, Model, ToolCall
 from .usage import Usage, add_usage, empty_usage

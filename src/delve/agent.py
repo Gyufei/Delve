@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from .prompts import SYSTEM_PROMPT
 from .tool import (
     ApprovalRequest,
     Tool,
@@ -22,8 +23,6 @@ from .types import (
     UserMessage,
 )
 from .usage import Usage, add_usage, empty_usage
-
-SYSTEM_PROMPT = "你是一个能使用工具的助手。能用工具得到准确结果时就用工具，不要猜。"
 
 NORMAL = {"stop", "tool_calls"}
 TRUNCATED = {"length", "model_context_window_exceeded"}
