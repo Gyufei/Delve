@@ -60,7 +60,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] MCP 客户端：基于官方 `mcp` SDK 连接 stdio 与 Streamable HTTP 服务器（自动协议协商与 legacy 模式），从配置文件加载并展开环境变量，把服务器工具转换成 Agent 工具（前缀命名、结果块转换、出错与确认规则），并行连接多个服务器并容错
 - [x] 上下文工程：token 估算、按预算组装上下文与整轮裁剪历史、动态信息置于问题前、稳定前缀提高缓存命中、缓存命中率统计、`/context` 查看上下文构成、system prompt 设计
 - [x] 长上下文维护：清理旧工具输出、大结果落盘只留引用、结构化摘要压缩、关键事实保留率检查，历史超过阈值自动压缩与 `/compact` 手动压缩
-- [ ] RAG：embedding、切分策略、嵌入式向量库、元数据过滤、top-k 检索
+- [x] RAG：embedding 客户端（分批发送、按 index 排序、沿用 OPENAI_* 配置）、按标题与段落切分并支持重叠硬切、JSON 持久化的暴力向量库（余弦相似度、元数据过滤、minScore、top-k）、按内容哈希增量建索引与检索命令行
 - [ ] 混合检索与 Agentic Search：关键词 + 向量混合、重排、查询改写
 - [ ] 记忆：短期 / 长期记忆、文件式记忆工具、会话持久化与恢复、隐私
 - [ ] 研究型 Agent：搜索 + 读网页 + 文档检索 + 记忆，带引用作答
@@ -131,6 +131,17 @@ uv run delve
 
 编辑器里可使用 `.vscode/launch.json` 中的 `delve` 配置一键启动或调试（另有 `delve (Anthropic)` 配置）。
 
+### 本地文档检索索引
+
+配置 `EMBEDDING_MODEL`（地址和 Key 不填时沿用 `OPENAI_BASE_URL`、`OPENAI_API_KEY`），可以给 Markdown 或文本目录建增量索引并检索：
+
+```bash
+uv run python -m delve.rag.indexer index ~/notes
+uv run python -m delve.rag.indexer search ~/notes "服务上线之前需要做哪些准备？"
+```
+
+索引保存在 `<文档目录>/.rag/index.json`。再次建索引时，内容哈希没变的文档会跳过，改过的文档重新做 embedding，目录里删掉的文档会从索引移除；检索默认返回最相似的 5 块，并标明文档路径、标题路径和相似度。
+
 ## 当前结构
 
 ```
@@ -145,6 +156,7 @@ delve/
 │   ├── prompts.py            # 研究助手的 system prompt 与日期动态信息
 │   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、长文本分页、并行执行、截断
 │   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page
+│   ├── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、增量索引与检索命令行（indexer.py）
 │   ├── mcp.py                # MCP 客户端接入：配置解析与环境变量展开、基于官方 SDK 管理 stdio / Streamable HTTP 连接、工具转换与多服务器状态
 │   ├── html.py               # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
 │   ├── search.py             # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
