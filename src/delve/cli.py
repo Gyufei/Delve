@@ -17,8 +17,8 @@ from .mcp import McpHost, connect_mcp_servers, load_mcp_config
 from .prompts import RESEARCH_PROMPT, date_section
 from .providers import PROVIDERS, Provider, create_model, provider_from_env
 from .retry import ErrorKind, RetryInfo, RetryOptions, classify_error, with_retry
-from .session import CompactConfig, CompactInfo, Session, TurnOptions
 from .search import SearchProvider, search_provider_from_env
+from .session import CompactConfig, CompactInfo, Session, TurnOptions
 from .tool import ApprovalRequest
 from .tools import create_tools
 from .types import Model
@@ -129,11 +129,7 @@ def run_cli(
 
         return with_retry(create_model(name), RetryOptions(on_retry=on_retry))
 
-    window = (
-        context_window
-        if context_window is not None
-        else context_window_from_env()
-    )
+    window = context_window if context_window is not None else context_window_from_env()
     # 太长的工具结果写进工作目录的 .context/results/，上下文里只放开头和文件的位置
     tools = offload_large_results(
         [
@@ -219,9 +215,7 @@ def run_cli(
                 return None
             for server in mcp.servers:
                 if server.status == "failed":
-                    write(
-                        f"✗ {server.name}：连接失败，{server.error or '未知原因'}\n"
-                    )
+                    write(f"✗ {server.name}：连接失败，{server.error or '未知原因'}\n")
                     continue
                 info = server.server_info or "未知"
                 version = server.protocol_version or "未知"
@@ -263,9 +257,7 @@ def run_cli(
                 )
                 return None
             if arg not in PROVIDERS:
-                write(
-                    f"不认识的协议：{arg}。可以切换的协议：{'、'.join(PROVIDERS)}\n"
-                )
+                write(f"不认识的协议：{arg}。可以切换的协议：{'、'.join(PROVIDERS)}\n")
                 return None
             try:
                 session.model = make_model(arg)  # type: ignore[arg-type]
@@ -328,7 +320,9 @@ def run_cli(
                 write(f"\n\n（注意：回答里的 {ids} 不是查到过的来源）")
             if result.status != "completed":
                 write(f"\n\n（{describe_status(result)}）")
-            write(f"\n\n本轮：{format_usage(result.usage, price_of(current_provider))}\n")
+            write(
+                f"\n\n本轮：{format_usage(result.usage, price_of(current_provider))}\n"
+            )
         except KeyboardInterrupt:
             write("\n（已中断，这一轮不会记进对话历史）\n")
         except Exception as error:
