@@ -67,6 +67,9 @@ class VectorStore:
     def paths(self) -> list[str]:
         return list(dict.fromkeys(record.chunk.path for record in self._records))
 
+    def chunks(self) -> list[Chunk]:
+        return [record.chunk for record in self._records]
+
     def search(
         self, query: list[float], options: SearchOptions | None = None
     ) -> list[SearchHit]:

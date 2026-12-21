@@ -61,7 +61,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] 上下文工程：token 估算、按预算组装上下文与整轮裁剪历史、动态信息置于问题前、稳定前缀提高缓存命中、缓存命中率统计、`/context` 查看上下文构成、system prompt 设计
 - [x] 长上下文维护：清理旧工具输出、大结果落盘只留引用、结构化摘要压缩、关键事实保留率检查，历史超过阈值自动压缩与 `/compact` 手动压缩
 - [x] RAG：embedding 客户端（分批发送、按 index 排序、沿用 OPENAI_* 配置）、按标题与段落切分并支持重叠硬切、JSON 持久化的暴力向量库（余弦相似度、元数据过滤、minScore、top-k）、按内容哈希增量建索引与检索命令行
-- [ ] 混合检索与 Agentic Search：关键词 + 向量混合、重排、查询改写
+- [x] 混合检索与 Agentic Search：BM25 关键词检索、RRF 按名次融合、向量 / 关键词 / 混合三种检索方式、重排接口与对话模型重排、查询改写与多查询融合、grep 逐行查找、`search_docs` / `grep_docs` / `read_doc` 工具与文档来源登记、recall@k / MRR 评估对比
 - [ ] 记忆：短期 / 长期记忆、文件式记忆工具、会话持久化与恢复、隐私
 - [ ] 研究型 Agent：搜索 + 读网页 + 文档检索 + 记忆，带引用作答
 
@@ -142,6 +142,14 @@ uv run python -m delve.rag.indexer search ~/notes "服务上线之前需要做�
 
 索引保存在 `<文档目录>/.rag/index.json`。再次建索引时，内容哈希没变的文档会跳过，改过的文档重新做 embedding，目录里删掉的文档会从索引移除；检索默认返回最相似的 5 块，并标明文档路径、标题路径和相似度。
 
+检索还支持关键词（BM25）、向量、混合（RRF 融合）三种方式，可以接重排（rerank 接口或对话模型）和查询改写；`delve.tools.docs.create_docs_tools()` 提供 `search_docs`、`grep_docs`、`read_doc` 三个工具，交给 Agent 自主查本地文档，检索到的文档会按 `doc:<路径>` 登记为来源。用问答集比较几种检索方式：
+
+```bash
+uv run python -m delve.rag.eval <文档目录> <问答集.json> [k]
+```
+
+问答集是 JSON 数组，每项包含 `question`、`path`、`heading`（答案所在块），可选 `answer` 和 `kind`；运行后输出向量、关键词、混合、混合 + 重排、改写 + 混合的 recall@k、MRR 和按 `kind` 分组的对比表。
+
 ## 当前结构
 
 ```
@@ -155,8 +163,8 @@ delve/
 │   ├── compact.py            # 长上下文维护：清理旧工具输出、大结果落盘、摘要压缩、关键事实保留率检查
 │   ├── prompts.py            # 研究助手的 system prompt 与日期动态信息
 │   ├── tool.py               # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、长文本分页、并行执行、截断
-│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page
-│   ├── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、增量索引与检索命令行（indexer.py）
+│   ├── tools/                # 内置工具：calculator、read_file、write_file、http_request、web_search、fetch_page、docs（search_docs / grep_docs / read_doc）
+│   ├── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py）、混合检索与 RRF（hybrid.py）、重排（rerank.py）、查询改写（rewrite.py）、grep（grep.py）、评估对比（eval.py）、增量索引与检索命令行（indexer.py）
 │   ├── mcp.py                # MCP 客户端接入：配置解析与环境变量展开、基于官方 SDK 管理 stdio / Streamable HTTP 连接、工具转换与多服务器状态
 │   ├── html.py               # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
 │   ├── search.py             # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
