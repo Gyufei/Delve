@@ -105,37 +105,84 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 
 需要 Python 3.12+ 和 [uv](https://docs.astral.sh/uv/)。
 
+### 1. 安装依赖
+
 ```bash
 cd delve
 uv sync
-
-# 配置模型（任何 OpenAI 兼容接口都可以，也可以本地 Ollama）
-cp .env.example .env
-# 编辑 .env，填入 OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL，
-# 可选填 OPENAI_PRICE（格式「输入,缓存命中的输入,输出」，元/百万 token）
-# 也可填入 ANTHROPIC_* 并设置 MODEL_PROVIDER=anthropic，切换到 Anthropic 兼容接口
-# 可选：设置 SEARCH_PROVIDER（tavily / bocha / brave）和对应的 *_API_KEY 开启联网搜索
-# 可选：把 MCP 服务器配置写到 mcp.json（或用 MCP_CONFIG 指定路径），启动时会连接并加载它们的工具
-# 可选：设置 DOCS_DIR 指向本地文档目录并配置 EMBEDDING_MODEL，启动时自动同步索引并加载文档检索工具
-
-uv run delve
 ```
 
-进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/memory`、`/sessions`、`/resume <id>`、`/research <问题>`、`/context`、`/compact`、`/sources`、`/mcp`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。`/research <问题>` 会用研究助手流程独立执行一次研究（最多 15 步，不写入当前会话），流式输出回答，附上被引用的来源（网页显示标题和网址，本地文档显示为「本地文档 路径」），并检查引用格式，发现问题时给出「引用检查」提示。长期记忆默认保存在工作目录的 `.delve/memory/`，每轮结束会自动把会话保存到 `.delve/sessions/`，也可以用 `delve --resume <id>` 在启动时恢复。上下文每轮按 `CONTEXT_WINDOW`（默认 64000）的预算组装：system prompt 与工具定义固定在前，对话历史整轮从新往旧保留，日期和记忆作为动态信息放在问题前面，让不变的请求前缀命中提示缓存；`/context` 显示上一轮各部分的 token 估算与丢弃情况，`/cost` 显示缓存命中率。工具结果超过 4000 个字符时会写入工作目录的 `.context/results/`，上下文里只保留开头和文件位置；历史（含工具定义）超过上下文窗口的 60% 时会先清理较早几轮的长工具输出，仍超过就用模型把更早的对话按固定结构压缩成摘要，并保留最近两轮，也可以用 `/compact` 手动压缩。联网搜索、读取网页和检索本地文档时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页和文档。配置了 `DOCS_DIR` 时，启动会增量同步 `<DOCS_DIR>/.rag/index.json` 并向 Agent 注册 `search_docs`、`grep_docs`、`read_doc` 三个工具；未设置 `DOCS_DIR` 不会读取 embedding 配置。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）；MCP 服务器的工具名会加上 `服务器名__工具名` 前缀，只有配置了信任（`trust`）或服务器声明只读（`readOnlyHint`）的工具才免于确认，`/mcp` 可查看各服务器的连接状态、协商出的协议版本和工具列表。`mcp.json` 的格式是 `{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`（本地服务器，可配 `env`、`cwd`）或 `{ "url": "https://...", "headers": {...} }`（远程服务器）；配置里的 `${VAR}` 会从环境变量展开，服务器可选填 `trust` 和 `protocol`（`auto` 默认 / `legacy`）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
+### 2. 配置环境变量
 
-也可以直接执行已注册的 `delve` 命令入口，无需再写 `python -m`：
+```bash
+cp .env.example .env
+```
+
+编辑 `.env`：
+
+- **模型**：填写 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`（任何 OpenAI 兼容接口都可以，也可以本地 Ollama）；可选填 `OPENAI_PRICE`（格式「输入,缓存命中的输入,输出」，元/百万 token）。
+- **Anthropic**：填写 `ANTHROPIC_*` 并设置 `MODEL_PROVIDER=anthropic`。
+- **联网搜索**：设置 `SEARCH_PROVIDER`（`tavily` / `bocha` / `brave`）和对应的 `*_API_KEY`。
+- **本地文档**：设置 `DOCS_DIR` 并配置 `EMBEDDING_MODEL`。
+- **MCP**：把服务器配置写到 `mcp.json`，或用 `MCP_CONFIG` 指定配置文件路径：
+  - 本地服务器：`{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`，可配 `env`、`cwd`。
+  - 远程服务器：`{ "url": "https://...", "headers": {...} }`。
+  - 配置里的 `${VAR}` 会从环境变量展开，服务器可选填 `trust` 和 `protocol`（`auto` 默认 / `legacy`）。
+
+### 3. 启动
 
 ```bash
 uv run delve
-# 或使用虚拟环境里的可执行文件
+```
+
+也可以直接执行虚拟环境里的可执行文件，无需再写 `python -m`：
+
+```bash
 .venv/bin/delve
 ```
 
 编辑器里可使用 `.vscode/launch.json` 中的 `delve` 配置一键启动或调试（另有 `delve (Anthropic)` 配置）。
 
+### 交互式命令
+
+进入命令行后可以多轮对话，每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示。切换协议时对话历史保留。
+
+- `/model [openai|anthropic]`：查看或切换模型协议，对话历史保留
+- `/cost`：查看本次会话的用量和花费
+- `/memory`：列出记住的事
+- `/sessions`：列出保存的会话
+- `/resume <id>`：恢复一个保存的会话
+- `/research <问题>`：用研究助手流程独立执行一次研究，最多 15 步，不写入当前会话
+- `/sources`：列出本次会话里搜到、读过的网页和文档
+- `/mcp`：列出 MCP 服务器和它们的工具
+- `/context`：查看上一轮的上下文由哪些部分组成
+- `/compact`：把较早的对话压缩成摘要
+- `/clear`：清空对话历史，开始新的话题
+- `/help`：显示命令说明
+- `/exit` / `/quit`：退出，也可以按 `Ctrl+D`
+
+其他输入都会发给 Agent。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。
+
+### 运行行为
+
+- **上下文预算**：每轮按 `CONTEXT_WINDOW`（默认 64000）组装上下文；system prompt 与工具定义固定在前，对话历史整轮从新往旧保留，日期和记忆作为动态信息放在问题前面，让稳定的请求前缀命中提示缓存。
+- **上下文查看**：`/context` 显示上一轮各部分的 token 估算与丢弃情况；`/cost` 显示缓存命中率、用量和花费。
+- **长上下文维护**：工具结果超过 4000 个字符时写入工作目录的 `.context/results/`，上下文只保留开头和文件位置；历史（含工具定义）超过上下文窗口的 60% 时先清理较早几轮的长工具输出，仍超过就用模型把更早的对话按固定结构压缩成摘要并保留最近两轮，也可以用 `/compact` 手动压缩。
+- **来源与引用**：联网搜索、读取网页和检索本地文档时，回答会用 `[编号]` 标明来源并附上引用列表；本地文档在来源列表和 `/sources` 中显示为 `本地文档 路径`。
+- **本地文档**：配置 `DOCS_DIR` 时，启动会增量同步 `<DOCS_DIR>/.rag/index.json` 并向 Agent 注册 `search_docs`、`grep_docs`、`read_doc` 三个工具；未配置时不会读取 embedding 配置。
+- **工具确认**：写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认，默认不同意。
+- **MCP 工具**：工具名会加上 `服务器名__工具名` 前缀；只有配置了 `trust` 或服务器声明只读（`readOnlyHint`）的工具才免于确认；`/mcp` 可查看连接状态、协议版本和工具列表。
+- **文件范围**：文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
+- **记忆与会话**：长期记忆保存在 `.delve/memory/`，每轮正常完成后会话自动保存到 `.delve/sessions/`，启动时可用 `delve --resume <id>` 恢复。
+
 ### 本地文档检索（RAG）
 
-设置 `DOCS_DIR` 指向要检索的本地文档目录，并配置 `EMBEDDING_MODEL`（地址和 Key 不填时沿用 `OPENAI_BASE_URL`、`OPENAI_API_KEY`）。启动 `delve` 时会读取 `<DOCS_DIR>/.rag/index.json`（不存在就新建），按内容哈希增量同步文档：没变的跳过，改过的重新做 embedding，删掉的从索引移除；随后把 `search_docs`、`grep_docs`、`read_doc` 三个工具加载给 Agent。检索到的文档会按 `doc:<路径>` 登记为来源，回答引用和 `/sources` 都会显示。未设置 `DOCS_DIR` 时不会导入 RAG 模块或读取 embedding 配置。
+- 设置 `DOCS_DIR` 指向要检索的本地文档目录，并配置 `EMBEDDING_MODEL`（地址和 Key 不填时沿用 `OPENAI_BASE_URL`、`OPENAI_API_KEY`）。
+- 启动 `delve` 时读取 `<DOCS_DIR>/.rag/index.json`（不存在就新建），按内容哈希增量同步：没变的跳过，改过的重新做 embedding，删掉的从索引移除。
+- 随后向 Agent 加载 `search_docs`、`grep_docs`、`read_doc` 三个工具；检索到的文档按 `doc:<路径>` 登记为来源，回答引用和 `/sources` 都会显示。
+- 未设置 `DOCS_DIR` 时不会导入 RAG 模块或读取 embedding 配置。
+- 检索支持关键词（BM25）、向量、混合（RRF 融合）三种方式，`search_docs` 默认用混合检索，也可以通过参数切换。
+- `delve.tools.docs.create_docs_tools()` 可以单独装配同样三个工具，`DocsToolsOptions.reranker` 可传入对话模型重排器。
 
 也可以不启动 Agent，直接用命令行给 Markdown 或文本目录建增量索引并检索：
 
@@ -144,25 +191,47 @@ uv run python -m delve.rag.indexer index ~/notes
 uv run python -m delve.rag.indexer search ~/notes "服务上线之前需要做哪些准备？"
 ```
 
-索引保存在 `<文档目录>/.rag/index.json`。检索默认返回最相似的 5 块，并标明文档路径、标题路径和相似度。
+- 索引保存在 `<文档目录>/.rag/index.json`。
+- 检索默认返回最相似的 5 块，并标明文档路径、标题路径和相似度。
 
-检索支持关键词（BM25）、向量、混合（RRF 融合）三种方式，`search_docs` 默认用混合检索，也可以通过参数切换。`delve.tools.docs.create_docs_tools()` 可以单独装配同样三个工具，`DocsToolsOptions.reranker` 可传入对话模型重排器。评估脚本还可以比较对话模型重排、查询改写与多查询融合：
+评估脚本可以比较对话模型重排、查询改写与多查询融合：
 
 ```bash
 uv run python -m delve.rag.eval <文档目录> <问答集.json> [k]
 ```
 
-问答集是 JSON 数组，每项包含 `question`、`path`、`heading`（答案所在块），可选 `answer` 和 `kind`；运行后输出向量、关键词、混合、混合 + 重排、改写 + 混合的 recall@k、MRR 和按 `kind` 分组的对比表。
+- 问答集是 JSON 数组，每项包含 `question`、`path`、`heading`（答案所在块），可选 `answer` 和 `kind`。
+- 运行后输出向量、关键词、混合、混合 + 重排、改写 + 混合的 recall@k、MRR 和按 `kind` 分组的对比表。
 
 ### 记忆与会话恢复
 
-长期记忆保存在 `AGENT_WORKSPACE/.delve/memory/`，每条记忆是一个带 `type`、`created`、`updated`、`expires` 元数据的 Markdown 文件，`MEMORY.md` 保存索引。系统向 Agent 注册 `remember`、`forget`、`recall` 三个工具，支持 `user`、`feedback`、`project`、`reference` 四类记忆；同名记忆会更新并保留创建时间，`ttl_days` 到期后自动删除，API Key、令牌、私钥、身份证号、银行卡号、手机号在写入文件前就会被拒绝。每轮开始前，未过期的记忆按最近更新顺序整理成 `<memory>` 动态信息放在问题前面；超出长度限制时只列出名字，提示模型用 `recall` 按需查询。`/memory` 可查看当前记住的内容。
+**长期记忆**
 
-每轮正常完成后，会话会以原子方式保存到 `AGENT_WORKSPACE/.delve/sessions/<id>.json`（先写临时文件再改名），记录历史、用量、轮数、模型和标题；列出时跳过损坏文件，读取时校验格式版本和会话 id，并补齐中断的工具调用结果。`/sessions` 列出保存的会话，`/resume <id>` 在当前运行中恢复，启动时也可以使用 `delve --resume <id>`；恢复后使用当前配置的模型，与保存时不同会给出提示。`/clear` 会开始一个新会话，之前的记录仍保留在磁盘上。
+- 保存在 `AGENT_WORKSPACE/.delve/memory/`，每条记忆是一个带 `type`、`created`、`updated`、`expires` 元数据的 Markdown 文件，`MEMORY.md` 保存索引。
+- 系统向 Agent 注册 `remember`、`forget`、`recall` 三个工具，支持 `user`、`feedback`、`project`、`reference` 四类记忆。
+- 同名记忆会更新并保留创建时间，`ttl_days` 到期后自动删除。
+- API Key、令牌、私钥、身份证号、银行卡号、手机号在写入文件前就会被拒绝。
+- 每轮开始前，未过期的记忆按最近更新顺序整理成 `<memory>` 动态信息放在问题前面；超出长度限制时只列出名字，提示模型用 `recall` 按需查询。
+- `/memory` 可查看当前记住的内容。
+
+**会话**
+
+- 每轮正常完成后，会话会以原子方式保存到 `AGENT_WORKSPACE/.delve/sessions/<id>.json`（先写临时文件再改名），记录历史、用量、轮数、模型和标题。
+- 列出时跳过损坏文件；读取时校验格式版本和会话 id，并补齐中断的工具调用结果。
+- `/sessions` 列出保存的会话，`/resume <id>` 在当前运行中恢复，启动时也可以使用 `delve --resume <id>`。
+- 恢复后使用当前配置的模型，与保存时不同会给出提示。
+- `/clear` 会开始一个新会话，之前的记录仍保留在磁盘上。
 
 ### 研究助手与引用检查
 
-`/research <问题>` 会使用研究助手 prompt 独立运行一次 Agent：组装内置、网页、本地文档、记忆与 MCP 工具（同名工具只保留第一个，过长的结果写入 `.context/results/`），把日期和记忆作为动态信息放在问题前面，最多运行 15 步；本轮查过网页或本地文档时，回答必须带 `[编号]` 引用。回答结束后按首次引用顺序附上「来源：」列表，本地文档显示为 `本地文档 路径`，网页显示标题和网址；随后检查引用格式：编号必须是登记过的来源、查过资料时至少有一个引用、带具体数字的句子要标明来源、引用要写在句子末尾、不能自己写来源列表。检查不通过时输出 `（引用检查：……）`，但不影响本次研究完成。
+`/research <问题>` 会使用研究助手 prompt 独立运行一次 Agent：
+
+- 组装内置、网页、本地文档、记忆与 MCP 工具；同名工具只保留第一个，过长的结果写入 `.context/results/`。
+- 把日期和记忆作为动态信息放在问题前面，最多运行 15 步。
+- 本轮查过网页或本地文档时，回答必须带 `[编号]` 引用。
+- 回答结束后按首次引用顺序附上「来源：」列表：本地文档显示为 `本地文档 路径`，网页显示标题和网址。
+- 检查引用格式：编号必须是登记过的来源、查过资料时至少有一个引用、带具体数字的句子要标明来源、引用要写在句子末尾、不能自己写来源列表。
+- 检查不通过时输出 `（引用检查：……）`，不影响本次研究完成。
 
 ## 当前结构
 
@@ -206,7 +275,7 @@ delve/
 
 ## 开发约定
 
-- **小步迭代**：各个功能点尽量独立实现,渐进式升级,方便快速插拔和调试
+- **小步迭代**：各个功能点尽可能独立实现,渐进式升级,方便快速插拔和调试
 - **离线可测**：测试用本地模拟的模型服务，不需要真实 API Key
 - **最小依赖**：除非明确需要，不引入新的第三方库；能用标准库和现有依赖手写的，就手写
 - **环境变量**：模型地址、Key、模型名、单价等全部通过 `.env` 或环境变量配置，模板见 `.env.example`
