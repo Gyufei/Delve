@@ -1,6 +1,6 @@
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Generic, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel
 
@@ -54,6 +54,20 @@ class ToolMessage(BaseModel):
 
 
 Message = SystemMessage | UserMessage | AssistantMessage | ToolMessage
+
+Outcome = Literal["ok", "error", "blocked", "cancelled"]
+
+T = TypeVar("T")
+
+
+@dataclass
+class OperationResult(Generic[T]):
+    outcome: Outcome = "ok"
+    value: T | None = None
+    code: str | None = None
+    message: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
 
 ToolDefinition = dict[str, Any]
 

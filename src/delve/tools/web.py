@@ -3,10 +3,10 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.text import paginate
-from ..core.tool import Tool, ToolContext, define_tool
+from ..core.tool import Tool, ToolContext, ToolFailure, define_tool
 from ..integrations.search import SearchProvider, SearchResult
 from ..integrations.web.cache import create_cache
-from ..integrations.web.fetch import fetch_page
+from ..integrations.web.fetch import FetchedPage, fetch_page
 from ..integrations.web.sources import Source, SourceRegistry
 
 
@@ -61,10 +61,19 @@ def create_web_tools(
         if search is None:
             raise ValueError("没有配置搜索服务")
         key = f"{input.limit}:{input.query}"
-        results = search_cache.get(key)
-        if results is None:
-            results = search.search(input.query, limit=input.limit)
-            search_cache.set(key, results)
+        result = search_cache.get(key)
+        if result is None:
+            result = search.search(input.query, limit=input.limit)
+            if result.outcome == "ok":
+                search_cache.set(key, result)
+        if result.outcome != "ok":
+            raise ToolFailure(
+                result.message or "搜索失败",
+                outcome=result.outcome,
+                code=result.code or "search_error",
+                metadata=result.metadata,
+            )
+        results = result.value or []
         if not results:
             return (
                 f"搜索「{input.query}」没有找到结果。"
@@ -81,9 +90,17 @@ def create_web_tools(
         )
 
     def fetch_page_tool(input: FetchPageInput, context: ToolContext) -> str:
-        fetched = page_cache.get(input.url)
+        fetched: FetchedPage | None = page_cache.get(input.url)
         if fetched is None:
-            fetched = fetch_page(input.url, **fetch_opts)
+            result = fetch_page(input.url, **fetch_opts)
+            if result.outcome != "ok" or result.value is None:
+                raise ToolFailure(
+                    result.message or "打开网页失败",
+                    outcome=result.outcome,
+                    code=result.code or "fetch_error",
+                    metadata=result.metadata,
+                )
+            fetched = result.value
             page_cache.set(input.url, fetched)
         source = sources.add(fetched.url, fetched.title)
         if not fetched.markdown:

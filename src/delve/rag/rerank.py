@@ -2,7 +2,6 @@ import json
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-import httpx
 
 from ..core.types import ChatRequest, Model, SystemMessage, UserMessage
 from .vector_store import SearchHit
@@ -78,49 +77,3 @@ class LLMReranker:
 
 def create_llm_reranker(model: Model) -> Reranker:
     return LLMReranker(model)
-
-
-@dataclass
-class RerankAPIConfig:
-    base_url: str
-    api_key: str
-    model: str
-
-
-class APIReranker:
-    def __init__(self, config: RerankAPIConfig) -> None:
-        self.base_url = config.base_url.rstrip("/")
-        self.api_key = config.api_key
-        self.model = config.model
-
-    def rerank(
-        self, query: str, hits: list[SearchHit], top_n: int
-    ) -> list[SearchHit]:
-        response = httpx.post(
-            f"{self.base_url}/rerank",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.api_key}",
-            },
-            json={
-                "model": self.model,
-                "query": query,
-                "documents": [hit.chunk.text for hit in hits],
-                "top_n": top_n,
-            },
-            timeout=60,
-        )
-        if not 200 <= response.status_code < 300:
-            raise RuntimeError(
-                f"重排接口出错：HTTP {response.status_code} {response.text[:200]}"
-            )
-        results = response.json().get("results") or []
-        results.sort(key=lambda item: item["relevance_score"], reverse=True)
-        return [
-            SearchHit(chunk=hits[item["index"]].chunk, score=item["relevance_score"])
-            for item in results[:top_n]
-        ]
-
-
-def create_api_reranker(config: RerankAPIConfig) -> Reranker:
-    return APIReranker(config)

@@ -1,7 +1,9 @@
 import asyncio
 from dataclasses import dataclass, field
+from typing import Any
 
 from ...core.tool import Tool
+from ...core.types import OperationResult
 from .client import (
     DEFAULT_TIMEOUT_MS,
     _Failed,
@@ -48,10 +50,10 @@ def connect_mcp_servers(
     *,
     timeout_ms: int = DEFAULT_TIMEOUT_MS,
     show_server_logs: bool = False,
-) -> McpHost:
+) -> OperationResult[McpHost]:
     entries = list(config.mcp_servers.items())
     if not entries:
-        return McpHost(tools=[], servers=[])
+        return OperationResult(value=McpHost(tools=[], servers=[]))
 
     runtime = _Runtime()
     try:
@@ -90,6 +92,13 @@ def connect_mcp_servers(
                 continue
             tools.append(tool)
         servers.append(status)
-    return McpHost(
-        tools=tools, servers=servers, _runtime=runtime, _tasks=tasks
+    host = McpHost(tools=tools, servers=servers, _runtime=runtime, _tasks=tasks)
+    failed = [
+        {"name": server.name, "error": server.error or "未知原因"}
+        for server in servers
+        if server.status == "failed"
+    ]
+    metadata: dict[str, Any] = (
+        {"degraded": True, "failed_servers": failed} if failed else {}
     )
+    return OperationResult(value=host, metadata=metadata)

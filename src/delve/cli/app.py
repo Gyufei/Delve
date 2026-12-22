@@ -12,18 +12,19 @@ from ..core.agent import describe_status
 from ..core.context import ContextBudget
 from ..core.prompts import RESEARCH_PROMPT, date_section
 from ..core.session import CompactConfig, Session, TurnOptions
-from ..core.tool import ApprovalRequest, offload_large_results
+from ..core.tool import ApprovalRequest, Tool, offload_large_results
 from ..core.types import Model
 from ..core.usage import Usage, calc_cost, format_usage
 from ..integrations.mcp import McpHost, connect_mcp_servers, load_mcp_config
 from ..integrations.search import SearchProvider, search_provider_from_env
-from ..integrations.web import create_source_registry, format_references
+from ..integrations.web import SourceRegistry, create_source_registry, format_references
 from ..llm.providers import Provider, create_model, provider_from_env
 from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
 from ..tools import create_tools
 from .commands import CommandHandler
 from .config import (
     context_window_from_env,
+    docs_dir_from_env,
     mcp_config_from_env,
     price_of,
     workspace_dir_from_env,
@@ -39,6 +40,31 @@ from .render import (
 )
 
 _UNSET = object()
+
+
+def _create_docs_tools(docs_dir: Path, sources: SourceRegistry) -> list[Tool]:
+    from ..rag.embeddings import create_openai_embedder, embedding_config_from_env
+    from ..rag.hybrid import create_retriever
+    from ..rag.indexer import index_directory
+    from ..rag.vector_store import load_vector_store
+    from ..tools.docs import DocsToolsOptions
+    from ..tools.docs import create_docs_tools as make_docs_tools
+
+    if not docs_dir.is_dir():
+        raise RuntimeError(f"DOCS_DIR 指向的目录不存在：{docs_dir}")
+    embedder = create_openai_embedder(embedding_config_from_env())
+    index_file = docs_dir / ".rag" / "index.json"
+    store = load_vector_store(index_file, embedder.name)
+    stats = index_directory(docs_dir, store, embedder)
+    if stats.added or stats.updated or stats.removed:
+        store.save(index_file)
+    return make_docs_tools(
+        DocsToolsOptions(
+            root=docs_dir,
+            retriever=create_retriever(store, embedder),
+            sources=sources,
+        )
+    )
 
 
 def run_cli(
@@ -62,7 +88,9 @@ def run_cli(
         if search is _UNSET
         else cast(SearchProvider | None, search)
     )
+    docs_dir = docs_dir_from_env()
     sources = create_source_registry()
+    docs_tools = _create_docs_tools(docs_dir, sources) if docs_dir is not None else []
     cost = 0.0
     priced_all = True
 
@@ -87,6 +115,7 @@ def run_cli(
     tools = offload_large_results(
         [
             *create_tools(workspace, search=resolved_search, sources=sources),
+            *docs_tools,
             *(mcp.tools if mcp is not None else []),
         ],
         workspace,
@@ -158,7 +187,7 @@ def run_cli(
             if references.unknown:
                 ids = "".join(f"[{source_id}]" for source_id in references.unknown)
                 write(f"\n\n（注意：回答里的 {ids} 不是查到过的来源）")
-            if result.status != "completed":
+            if result.outcome != "ok":
                 write(f"\n\n（{describe_status(result)}）")
             write(
                 f"\n\n本轮：{format_usage(result.usage, price_of(commands.provider))}\n"
@@ -175,8 +204,9 @@ def run_cli(
         if resolved_search
         else "没有配置搜索（见 .env.example 的 SEARCH_PROVIDER）"
     )
+    docs_info = f" · 文档 {docs_dir}" if docs_dir is not None else ""
     write(
-        f"delve · {session.model.name} · {search_info} · 工作目录 {workspace}\n"
+        f"delve · {session.model.name} · {search_info}{docs_info} · 工作目录 {workspace}\n"
         "输入 /help 查看命令\n"
     )
     if mcp is not None and mcp.servers:
@@ -223,7 +253,8 @@ def main() -> None:
     workspace = workspace_dir_from_env()
     workspace.mkdir(parents=True, exist_ok=True)
     config = load_mcp_config(mcp_config_from_env())
-    mcp = connect_mcp_servers(config) if config is not None else None
+    connection = connect_mcp_servers(config) if config is not None else None
+    mcp = connection.value if connection is not None else None
     try:
         run_cli(sys.stdin, sys.stdout, str(workspace), mcp=mcp)
     finally:

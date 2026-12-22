@@ -28,9 +28,6 @@ class Retriever:
         self.embedder = embedder
         self._bm25 = create_bm25_index(store.chunks())
 
-    def refresh(self) -> None:
-        self._bm25 = create_bm25_index(self.store.chunks())
-
     def search(
         self, query: str, *, mode: SearchMode = "hybrid", k: int = 5
     ) -> list[SearchHit]:

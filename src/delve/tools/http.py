@@ -5,7 +5,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.text import truncate
-from ..core.tool import Tool, ToolContext, define_tool
+from ..core.tool import Tool, ToolBlockedError, ToolContext, define_tool
 
 
 class HttpRequestInput(BaseModel):
@@ -20,7 +20,7 @@ def create_http_tool(timeout_ms: int = 10_000, max_chars: int = 8000) -> Tool:
     def http_request(input: HttpRequestInput, context: ToolContext) -> str:
         scheme = urlparse(input.url).scheme
         if scheme not in ("http", "https"):
-            raise ValueError(f"只支持 http 和 https，不支持 {scheme}:")
+            raise ToolBlockedError(f"只支持 http 和 https，不支持 {scheme}:")
         headers = {"Content-Type": "application/json"} if input.method == "POST" else None
         try:
             response = httpx.request(

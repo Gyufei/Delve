@@ -17,13 +17,6 @@ from .vector_store import SearchHit, create_vector_store
 
 
 @dataclass
-class RelevantChunk:
-    path: str
-    heading: str
-    kind: str | None = None
-
-
-@dataclass
 class QAItem:
     question: str
     path: str

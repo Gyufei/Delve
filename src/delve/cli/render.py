@@ -66,7 +66,7 @@ def format_totals(turns: int, usage: Usage, cost: float, priced_all: bool) -> st
 
 
 def format_tool_call(call: ToolCall, tool_result: ToolResult) -> str:
-    status = "✗" if tool_result.is_error else "✓"
+    status = "✓" if tool_result.outcome == "ok" else "✗"
     first_line = tool_result.content.split("\n")[0]
     return f"{status} {call.function.name} {call.function.arguments}\n  {first_line}"
 

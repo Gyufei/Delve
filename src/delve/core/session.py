@@ -70,11 +70,6 @@ class Session:
         self._usage = empty_usage()
         self._turns = 0
         self._last_context: ContextReport | None = None
-        self._compactions = 0
-
-    @property
-    def messages(self) -> list[Message]:
-        return list(self._messages)
 
     @property
     def usage(self) -> Usage:
@@ -87,10 +82,6 @@ class Session:
     @property
     def last_context(self) -> ContextReport | None:
         return self._last_context
-
-    @property
-    def compactions(self) -> int:
-        return self._compactions
 
     def compact(self, *, force: bool = False) -> CompactInfo | None:
         config = self._compact_config
@@ -123,7 +114,6 @@ class Session:
         if pruned.pruned == 0 and compacted_turns == 0:
             return None
         self._messages = next_messages
-        self._compactions += 1
         return CompactInfo(
             kind=kind,
             before=before,

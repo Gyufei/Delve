@@ -64,9 +64,6 @@ class VectorStore:
         ]
         self.hashes.pop(path, None)
 
-    def paths(self) -> list[str]:
-        return list(dict.fromkeys(record.chunk.path for record in self._records))
-
     def chunks(self) -> list[Chunk]:
         return [record.chunk for record in self._records]
 

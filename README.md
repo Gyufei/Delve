@@ -60,9 +60,9 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] 联网搜索与读网页：搜索适配器（Tavily / 博查 / Brave）、HTML 清洗为 Markdown、网页抓取与跳转、长文分页、来源编号与引用、缓存、内网地址防护
 - [x] MCP 客户端：基于官方 `mcp` SDK 连接 stdio 与 Streamable HTTP 服务器（自动协议协商与 legacy 模式），从配置文件加载并展开环境变量，把服务器工具转换成 Agent 工具（前缀命名、结果块转换、出错与确认规则），并行连接多个服务器并容错
 - [x] 上下文工程：token 估算、按预算组装上下文与整轮裁剪历史、动态信息置于问题前、稳定前缀提高缓存命中、缓存命中率统计、`/context` 查看上下文构成、system prompt 设计
-- [x] 长上下文维护：清理旧工具输出、大结果落盘只留引用、结构化摘要压缩、关键事实保留率检查，历史超过阈值自动压缩与 `/compact` 手动压缩
-- [x] RAG：embedding 客户端（分批发送、按 index 排序、沿用 OPENAI_* 配置）、按标题与段落切分并支持重叠硬切、JSON 持久化的暴力向量库（余弦相似度、元数据过滤、minScore、top-k）、按内容哈希增量建索引与检索命令行
-- [x] 混合检索与 Agentic Search：BM25 关键词检索（jieba 中文分词）、RRF 按名次融合、向量 / 关键词 / 混合三种检索方式、重排接口与对话模型重排、查询改写与多查询融合、grep 逐行查找、`search_docs` / `grep_docs` / `read_doc` 工具与文档来源登记、recall@k / MRR 评估对比
+- [x] 长上下文维护：清理旧工具输出、大结果落盘只留引用、结构化摘要压缩，历史超过阈值自动压缩与 `/compact` 手动压缩
+- [x] RAG：embedding 客户端（分批发送、按 index 排序、沿用 OPENAI_* 配置）、按标题与段落切分并支持重叠硬切、JSON 持久化的暴力向量库（余弦相似度、元数据过滤、minScore、top-k）、按内容哈希增量建索引与检索命令行；设置 `DOCS_DIR` 后启动时自动同步索引并向 Agent 注册 `search_docs` / `grep_docs` / `read_doc` 工具
+- [x] 混合检索与 Agentic Search：BM25 关键词检索（jieba 中文分词）、RRF 按名次融合、向量 / 关键词 / 混合三种检索方式、对话模型重排、查询改写与多查询融合、grep 逐行查找、`search_docs` / `grep_docs` / `read_doc` 工具与文档来源登记、recall@k / MRR 评估对比
 - [ ] 记忆：短期 / 长期记忆、文件式记忆工具、会话持久化与恢复、隐私
 - [ ] 组装：搜索 + 读网页 + 文档检索 + 记忆，带引用作答
 
@@ -116,11 +116,12 @@ cp .env.example .env
 # 也可填入 ANTHROPIC_* 并设置 MODEL_PROVIDER=anthropic，切换到 Anthropic 兼容接口
 # 可选：设置 SEARCH_PROVIDER（tavily / bocha / brave）和对应的 *_API_KEY 开启联网搜索
 # 可选：把 MCP 服务器配置写到 mcp.json（或用 MCP_CONFIG 指定路径），启动时会连接并加载它们的工具
+# 可选：设置 DOCS_DIR 指向本地文档目录并配置 EMBEDDING_MODEL，启动时自动同步索引并加载文档检索工具
 
 uv run delve
 ```
 
-进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/context`、`/compact`、`/sources`、`/mcp`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。上下文每轮按 `CONTEXT_WINDOW`（默认 64000）的预算组装：system prompt 与工具定义固定在前，对话历史整轮从新往旧保留，日期作为动态信息放在问题前面，让不变的请求前缀命中提示缓存；`/context` 显示上一轮各部分的 token 估算与丢弃情况，`/cost` 显示缓存命中率。工具结果超过 4000 个字符时会写入工作目录的 `.context/results/`，上下文里只保留开头和文件位置；历史（含工具定义）超过上下文窗口的 60% 时会先清理较早几轮的长工具输出，仍超过就用模型把更早的对话按固定结构压缩成摘要，并保留最近两轮，也可以用 `/compact` 手动压缩。联网搜索和读取网页时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）；MCP 服务器的工具名会加上 `服务器名__工具名` 前缀，只有配置了信任（`trust`）或服务器声明只读（`readOnlyHint`）的工具才免于确认，`/mcp` 可查看各服务器的连接状态、协商出的协议版本和工具列表。`mcp.json` 的格式是 `{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`（本地服务器，可配 `env`、`cwd`）或 `{ "url": "https://...", "headers": {...} }`（远程服务器）；配置里的 `${VAR}` 会从环境变量展开，服务器可选填 `trust` 和 `protocol`（`auto` 默认 / `legacy`）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
+进入交互式命令行后可以多轮对话：每轮流式打印回答、工具调用结果和用量花费，思考内容以暗色显示；支持 `/model [openai|anthropic]`、`/cost`、`/context`、`/compact`、`/sources`、`/mcp`、`/clear`、`/help`、`/exit` 命令，切换协议时对话历史保留。上下文每轮按 `CONTEXT_WINDOW`（默认 64000）的预算组装：system prompt 与工具定义固定在前，对话历史整轮从新往旧保留，日期作为动态信息放在问题前面，让不变的请求前缀命中提示缓存；`/context` 显示上一轮各部分的 token 估算与丢弃情况，`/cost` 显示缓存命中率。工具结果超过 4000 个字符时会写入工作目录的 `.context/results/`，上下文里只保留开头和文件位置；历史（含工具定义）超过上下文窗口的 60% 时会先清理较早几轮的长工具输出，仍超过就用模型把更早的对话按固定结构压缩成摘要，并保留最近两轮，也可以用 `/compact` 手动压缩。联网搜索、读取网页和检索本地文档时，回答会用 `[编号]` 标明来源并附上引用列表，`/sources` 可查看本次会话登记过的网页和文档。配置了 `DOCS_DIR` 时，启动会增量同步 `<DOCS_DIR>/.rag/index.json` 并向 Agent 注册 `search_docs`、`grep_docs`、`read_doc` 三个工具；未设置 `DOCS_DIR` 不会读取 embedding 配置。写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认（默认不同意）；MCP 服务器的工具名会加上 `服务器名__工具名` 前缀，只有配置了信任（`trust`）或服务器声明只读（`readOnlyHint`）的工具才免于确认，`/mcp` 可查看各服务器的连接状态、协商出的协议版本和工具列表。`mcp.json` 的格式是 `{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`（本地服务器，可配 `env`、`cwd`）或 `{ "url": "https://...", "headers": {...} }`（远程服务器）；配置里的 `${VAR}` 会从环境变量展开，服务器可选填 `trust` 和 `protocol`（`auto` 默认 / `legacy`）。回答过程中按 `Ctrl+C` 中断当前轮，且这一轮不会记入对话历史；等待输入时按 `Ctrl+C` 或 `Ctrl+D` 退出。文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
 
 也可以直接执行已注册的 `delve` 命令入口，无需再写 `python -m`：
 
@@ -132,18 +133,20 @@ uv run delve
 
 编辑器里可使用 `.vscode/launch.json` 中的 `delve` 配置一键启动或调试（另有 `delve (Anthropic)` 配置）。
 
-### 本地文档检索索引
+### 本地文档检索（RAG）
 
-配置 `EMBEDDING_MODEL`（地址和 Key 不填时沿用 `OPENAI_BASE_URL`、`OPENAI_API_KEY`），可以给 Markdown 或文本目录建增量索引并检索：
+设置 `DOCS_DIR` 指向要检索的本地文档目录，并配置 `EMBEDDING_MODEL`（地址和 Key 不填时沿用 `OPENAI_BASE_URL`、`OPENAI_API_KEY`）。启动 `delve` 时会读取 `<DOCS_DIR>/.rag/index.json`（不存在就新建），按内容哈希增量同步文档：没变的跳过，改过的重新做 embedding，删掉的从索引移除；随后把 `search_docs`、`grep_docs`、`read_doc` 三个工具加载给 Agent。检索到的文档会按 `doc:<路径>` 登记为来源，回答引用和 `/sources` 都会显示。未设置 `DOCS_DIR` 时不会导入 RAG 模块或读取 embedding 配置。
+
+也可以不启动 Agent，直接用命令行给 Markdown 或文本目录建增量索引并检索：
 
 ```bash
 uv run python -m delve.rag.indexer index ~/notes
 uv run python -m delve.rag.indexer search ~/notes "服务上线之前需要做哪些准备？"
 ```
 
-索引保存在 `<文档目录>/.rag/index.json`。再次建索引时，内容哈希没变的文档会跳过，改过的文档重新做 embedding，目录里删掉的文档会从索引移除；检索默认返回最相似的 5 块，并标明文档路径、标题路径和相似度。
+索引保存在 `<文档目录>/.rag/index.json`。检索默认返回最相似的 5 块，并标明文档路径、标题路径和相似度。
 
-检索还支持关键词（BM25）、向量、混合（RRF 融合）三种方式，可以接重排（rerank 接口或对话模型）和查询改写；`delve.tools.docs.create_docs_tools()` 提供 `search_docs`、`grep_docs`、`read_doc` 三个工具，交给 Agent 自主查本地文档，检索到的文档会按 `doc:<路径>` 登记为来源。用问答集比较几种检索方式：
+检索支持关键词（BM25）、向量、混合（RRF 融合）三种方式，`search_docs` 默认用混合检索，也可以通过参数切换。`delve.tools.docs.create_docs_tools()` 可以单独装配同样三个工具，`DocsToolsOptions.reranker` 可传入对话模型重排器。评估脚本还可以比较对话模型重排、查询改写与多查询融合：
 
 ```bash
 uv run python -m delve.rag.eval <文档目录> <问答集.json> [k]
@@ -159,18 +162,18 @@ delve/
 ├── .env.example              # 环境变量模板
 ├── src/delve/
 │   ├── __init__.py / __main__.py            # 入口，转发到 cli.main
-│   ├── cli/                  # 命令行交互：app.py（入口装配、会话循环与中断处理）、commands.py（/model /cost /context /compact /sources /mcp /clear 等命令）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
+│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步与文档工具加载、会话循环与中断处理）、commands.py（/model /cost /context /compact /sources /mcp /clear 等命令）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
 │   ├── core/                 # Agent 核心（只依赖自身）
 │   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
 │   │   ├── session.py        # 多轮对话会话：历史延续与清空、累计用量、中途切换模型、历史自动压缩
 │   │   ├── tool.py           # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、并行执行、长结果落盘
 │   │   ├── context.py        # 上下文工程：token 估算、按预算组装与整轮裁剪历史、动态信息
-│   │   ├── compact/          # 长上下文维护：prune.py（清理旧工具输出与历史 token 统计）、summary.py（摘要压缩）、retention.py（关键事实保留率检查）
+│   │   ├── compact/          # 长上下文维护：prune.py（清理旧工具输出与历史 token 统计）、summary.py（摘要压缩）
 │   │   ├── types.py          # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
 │   │   ├── usage.py          # token 用量解析、单价解析、费用计算与格式化
 │   │   ├── prompts.py        # 默认 system prompt、研究助手 system prompt 与日期动态信息
 │   │   ├── text.py           # 文本辅助：长文本分页（paginate）与截断（truncate）
-│   │   └── diagnostics.py    # 观测辅助：缓存命中率统计、请求前缀差异比较
+│   │   └── diagnostics.py    # 观测辅助：缓存命中率统计
 │   ├── llm/                  # 模型协议层：
 │   │   ├── openai.py         # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
 │   │   ├── anthropic.py      # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算
@@ -178,13 +181,13 @@ delve/
 │   │   ├── retry.py          # 错误分类与重试包装：with_retry()、退避、Retry-After、单次调用超时
 │   │   ├── sse.py            # 手写 SSE 解析器
 │   │   └── errors.py         # ModelError / NetworkError 与响应到错误的转换
-│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、docs（search_docs / grep_docs / read_doc）
+│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）
 │   ├── integrations/         # 外部接入：
 │   │   ├── mcp/              # 配置解析与环境变量展开（config.py）、工具转换与审批规则（tools.py）、官方 SDK 连接（client.py）、多服务器状态与容错（host.py）
 │   │   ├── web/              # 带过期时间的缓存（cache.py）、来源登记（sources.py）、抓取与内网地址检查（fetch.py）、引用整理（references.py）
 │   │   ├── search.py         # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
 │   │   └── html.py           # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
-│   └── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、重排（rerank.py）、查询改写（rewrite.py）、grep（grep.py）、评估对比（eval.py）、增量索引与检索命令行（indexer.py）
+│   └── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、对话模型重排（rerank.py）、查询改写（rewrite.py，评估使用）、grep（grep.py）、评估对比（eval.py）、增量索引与检索命令行（indexer.py）
 └── tests/                    # 离线测试（后续补充）
 ```
 

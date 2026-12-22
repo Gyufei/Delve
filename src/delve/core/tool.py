@@ -4,10 +4,32 @@ import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
+
+from .types import Outcome
+
+
+class ToolFailure(ValueError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        outcome: Outcome = "error",
+        code: str = "execution_error",
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.outcome = outcome
+        self.code = code
+        self.metadata = metadata or {}
+
+
+class ToolBlockedError(ToolFailure):
+    def __init__(self, message: str) -> None:
+        super().__init__(message, outcome="blocked", code="guardrail_rejected")
 
 
 @dataclass
@@ -36,7 +58,14 @@ class Tool:
 @dataclass
 class ToolResult:
     content: str
-    is_error: bool
+    outcome: Outcome = "ok"
+    code: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_error(self) -> bool:
+        # 兼容旧调用方：非 ok 都视为未成功；判断执行故障应使用 outcome == "error"
+        return self.outcome != "ok"
 
 
 def define_tool(
@@ -72,8 +101,19 @@ def to_tool_definition(tool: Tool) -> dict[str, Any]:
     }
 
 
-def _failure(content: str) -> ToolResult:
-    return ToolResult(content=content, is_error=True)
+def _failure(
+    content: str,
+    *,
+    code: str,
+    outcome: Outcome = "error",
+    metadata: dict[str, Any] | None = None,
+) -> ToolResult:
+    return ToolResult(
+        content=content,
+        outcome=outcome,
+        code=code,
+        metadata=metadata or {},
+    )
 
 
 def edit_distance(a: str, b: str) -> int:
@@ -161,18 +201,26 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
         hint = f"你是不是想用 {guess}？" if guess else ""
         available = "、".join(item.name for item in tools)
         return _failure(
-            f"没有名为 {call.function.name} 的工具。{hint}可用的工具：{available}"
+            f"没有名为 {call.function.name} 的工具。{hint}可用的工具：{available}",
+            code="tool_not_found",
+            metadata={"tool": call.function.name},
         )
     try:
         raw_input = json.loads(call.function.arguments or "{}")
     except json.JSONDecodeError:
-        return _failure(f"参数不是合法的 JSON：{call.function.arguments}")
+        return _failure(
+            f"参数不是合法的 JSON：{call.function.arguments}",
+            code="invalid_arguments",
+            metadata={"tool": tool.name},
+        )
     try:
         parsed = tool.schema.model_validate(raw_input)
     except ValidationError as exc:
         return _failure(
             f"参数不符合要求：\n{_format_validation_error(exc)}\n\n"
-            f"{tool.name} 的参数：\n{describe_parameters(tool)}"
+            f"{tool.name} 的参数：\n{describe_parameters(tool)}",
+            code="invalid_arguments",
+            metadata={"tool": tool.name},
         )
     needs_approval = (
         tool.requires_approval(parsed)
@@ -187,18 +235,36 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
         )
         if not approved:
             return _failure(
-                "用户没有同意执行这个操作。不要换个参数再试同样的操作，可以换个办法，或者问问用户"
+                "用户没有同意执行这个操作。不要换个参数再试同样的操作，可以换个办法，或者问问用户",
+                outcome="blocked",
+                code="permission_denied",
+                metadata={"tool": tool.name},
             )
     try:
         output = tool.execute(parsed, context)
         if output is None:
-            return ToolResult(content="执行完成，没有返回内容", is_error=False)
+            return ToolResult(content="执行完成，没有返回内容")
         if isinstance(output, str):
-            return ToolResult(content=output, is_error=False)
+            return ToolResult(content=output)
         content = json.dumps(output, ensure_ascii=False, separators=(",", ":"))
-        return ToolResult(content=content, is_error=False)
+        return ToolResult(content=content)
+    except ToolFailure as exc:
+        return _failure(
+            f"工具执行出错：{exc}",
+            outcome=exc.outcome,
+            code=exc.code,
+            metadata={
+                "tool": tool.name,
+                "error_type": type(exc).__name__,
+                **exc.metadata,
+            },
+        )
     except Exception as exc:
-        return _failure(f"工具执行出错：{exc}")
+        return _failure(
+            f"工具执行出错：{exc}",
+            code="execution_error",
+            metadata={"tool": tool.name, "error_type": type(exc).__name__},
+        )
 
 
 def run_tool_calls(

@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from ..core.types import OperationResult
 from .html import strip_tags
 
 
@@ -18,10 +19,34 @@ class SearchResult:
     published_at: str | None = None
 
 
+class _SearchFailed(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.metadata = metadata or {}
+
+
+def _failed(error: _SearchFailed, provider: str) -> OperationResult[list[SearchResult]]:
+    return OperationResult(
+        outcome="error",
+        code=error.code,
+        message=str(error),
+        metadata={"provider": provider, **error.metadata},
+    )
+
+
 class SearchProvider(Protocol):
     name: str
 
-    def search(self, query: str, limit: int = 5) -> list[SearchResult]: ...
+    def search(
+        self, query: str, limit: int = 5
+    ) -> OperationResult[list[SearchResult]]: ...
 
 
 def _request_json(
@@ -44,16 +69,26 @@ def _request_json(
             follow_redirects=True,
         )
     except httpx.TimeoutException:
-        raise ValueError(f"{name} 搜索超时（{timeout:g} 秒）") from None
+        raise _SearchFailed(
+            f"{name} 搜索超时（{timeout:g} 秒）", code="timeout"
+        ) from None
+    except httpx.HTTPError as error:
+        raise _SearchFailed(
+            f"{name} 搜索网络出错：{error}", code="network_error"
+        ) from error
     text = response.text
     if not 200 <= response.status_code < 300:
-        raise ValueError(
-            f"{name} 搜索出错：HTTP {response.status_code} {text[:200]}"
+        raise _SearchFailed(
+            f"{name} 搜索出错：HTTP {response.status_code} {text[:200]}",
+            code="http_error",
+            metadata={"status": response.status_code},
         )
     try:
         return json.loads(text)
     except json.JSONDecodeError:
-        raise ValueError(f"{name} 返回的不是 JSON：{text[:200]}") from None
+        raise _SearchFailed(
+            f"{name} 返回的不是 JSON：{text[:200]}", code="invalid_response"
+        ) from None
 
 
 class _TavilySearch:
@@ -64,27 +99,34 @@ class _TavilySearch:
         self._base_url = base_url
         self._timeout_ms = timeout_ms
 
-    def search(self, query: str, limit: int = 5) -> list[SearchResult]:
-        data = _request_json(
-            "Tavily",
-            f"{self._base_url}/search",
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._api_key}",
-            },
-            json_body={"query": query, "max_results": limit},
-            timeout_ms=self._timeout_ms,
-        )
-        return [
-            SearchResult(
-                title=item.get("title") or "",
-                url=item.get("url") or "",
-                snippet=item.get("content") or "",
-                published_at=item.get("published_date") or None,
+    def search(
+        self, query: str, limit: int = 5
+    ) -> OperationResult[list[SearchResult]]:
+        try:
+            data = _request_json(
+                "Tavily",
+                f"{self._base_url}/search",
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self._api_key}",
+                },
+                json_body={"query": query, "max_results": limit},
+                timeout_ms=self._timeout_ms,
             )
-            for item in data.get("results") or []
-        ]
+            return OperationResult(
+                value=[
+                    SearchResult(
+                        title=item.get("title") or "",
+                        url=item.get("url") or "",
+                        snippet=item.get("content") or "",
+                        published_at=item.get("published_date") or None,
+                    )
+                    for item in data.get("results") or []
+                ]
+            )
+        except _SearchFailed as error:
+            return _failed(error, self.name)
 
 
 class _BochaSearch:
@@ -95,37 +137,48 @@ class _BochaSearch:
         self._base_url = base_url
         self._timeout_ms = timeout_ms
 
-    def search(self, query: str, limit: int = 5) -> list[SearchResult]:
-        data = _request_json(
-            "博查",
-            f"{self._base_url}/v1/web-search",
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._api_key}",
-            },
-            json_body={"query": query, "count": limit, "summary": True},
-            timeout_ms=self._timeout_ms,
-        )
-        code = data.get("code")
-        if code is not None:
-            try:
-                numeric_code = float(code)
-            except (TypeError, ValueError):
-                numeric_code = None
-            if numeric_code != 200:
-                message = data.get("msg") or data.get("message") or ""
-                raise ValueError(f"博查搜索出错：{code} {message}".strip())
-        pages = (data.get("data") or {}).get("webPages") or {}
-        return [
-            SearchResult(
-                title=item.get("name") or "",
-                url=item.get("url") or "",
-                snippet=item.get("summary") or item.get("snippet") or "",
-                published_at=item.get("datePublished") or None,
+    def search(
+        self, query: str, limit: int = 5
+    ) -> OperationResult[list[SearchResult]]:
+        try:
+            data = _request_json(
+                "博查",
+                f"{self._base_url}/v1/web-search",
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self._api_key}",
+                },
+                json_body={"query": query, "count": limit, "summary": True},
+                timeout_ms=self._timeout_ms,
             )
-            for item in pages.get("value") or []
-        ]
+            code = data.get("code")
+            if code is not None:
+                try:
+                    numeric_code = float(code)
+                except (TypeError, ValueError):
+                    numeric_code = None
+                if numeric_code != 200:
+                    message = data.get("msg") or data.get("message") or ""
+                    raise _SearchFailed(
+                        f"博查搜索出错：{code} {message}".strip(),
+                        code="provider_error",
+                        metadata={"provider_code": code},
+                    )
+            pages = (data.get("data") or {}).get("webPages") or {}
+            return OperationResult(
+                value=[
+                    SearchResult(
+                        title=item.get("name") or "",
+                        url=item.get("url") or "",
+                        snippet=item.get("summary") or item.get("snippet") or "",
+                        published_at=item.get("datePublished") or None,
+                    )
+                    for item in pages.get("value") or []
+                ]
+            )
+        except _SearchFailed as error:
+            return _failed(error, self.name)
 
 
 class _BraveSearch:
@@ -136,27 +189,34 @@ class _BraveSearch:
         self._base_url = base_url
         self._timeout_ms = timeout_ms
 
-    def search(self, query: str, limit: int = 5) -> list[SearchResult]:
-        query_string = urlencode({"q": query, "count": str(limit)})
-        data = _request_json(
-            "Brave",
-            f"{self._base_url}/res/v1/web/search?{query_string}",
-            headers={
-                "Accept": "application/json",
-                "X-Subscription-Token": self._api_key,
-            },
-            timeout_ms=self._timeout_ms,
-        )
-        results = (data.get("web") or {}).get("results") or []
-        return [
-            SearchResult(
-                title=strip_tags(item.get("title") or ""),
-                url=item.get("url") or "",
-                snippet=strip_tags(item.get("description") or ""),
-                published_at=item.get("page_age") or None,
+    def search(
+        self, query: str, limit: int = 5
+    ) -> OperationResult[list[SearchResult]]:
+        try:
+            query_string = urlencode({"q": query, "count": str(limit)})
+            data = _request_json(
+                "Brave",
+                f"{self._base_url}/res/v1/web/search?{query_string}",
+                headers={
+                    "Accept": "application/json",
+                    "X-Subscription-Token": self._api_key,
+                },
+                timeout_ms=self._timeout_ms,
             )
-            for item in results
-        ]
+            results = (data.get("web") or {}).get("results") or []
+            return OperationResult(
+                value=[
+                    SearchResult(
+                        title=strip_tags(item.get("title") or ""),
+                        url=item.get("url") or "",
+                        snippet=strip_tags(item.get("description") or ""),
+                        published_at=item.get("page_age") or None,
+                    )
+                    for item in results
+                ]
+            )
+        except _SearchFailed as error:
+            return _failed(error, self.name)
 
 
 def create_tavily_search(

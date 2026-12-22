@@ -32,3 +32,10 @@ def workspace_dir_from_env() -> Path:
 
 def mcp_config_from_env() -> str:
     return os.environ.get("MCP_CONFIG") or "mcp.json"
+
+
+def docs_dir_from_env() -> Path | None:
+    raw = os.environ.get("DOCS_DIR", "").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser().resolve()

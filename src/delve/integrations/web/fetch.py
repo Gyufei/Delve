@@ -5,6 +5,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from ...core.types import OperationResult, Outcome
 from ..html import html_to_markdown
 
 
@@ -13,6 +14,21 @@ class FetchedPage:
     url: str
     title: str
     markdown: str
+
+
+class _FetchFailed(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        outcome: Outcome = "error",
+        code: str = "fetch_failed",
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.outcome = outcome
+        self.code = code
+        self.metadata = metadata or {}
 
 
 def _is_private_ipv4(a: int, b: int) -> bool:
@@ -81,12 +97,14 @@ def _parse_url(url: str) -> Any:
         host = parsed.hostname
         _ = parsed.port
     except ValueError:
-        raise ValueError(
-            f"网址格式不对：{url}。要写完整的网址，以 http:// 或 https:// 开头"
+        raise _FetchFailed(
+            f"网址格式不对：{url}。要写完整的网址，以 http:// 或 https:// 开头",
+            code="invalid_url",
         ) from None
     if not parsed.scheme or not parsed.netloc or host is None:
-        raise ValueError(
-            f"网址格式不对：{url}。要写完整的网址，以 http:// 或 https:// 开头"
+        raise _FetchFailed(
+            f"网址格式不对：{url}。要写完整的网址，以 http:// 或 https:// 开头",
+            code="invalid_url",
         )
     return parsed
 
@@ -94,7 +112,7 @@ def _parse_url(url: str) -> Any:
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
 
-def fetch_page(
+def _fetch_page(
     url: str,
     *,
     timeout_ms: int = 15_000,
@@ -103,9 +121,17 @@ def fetch_page(
 ) -> FetchedPage:
     parsed = _parse_url(url)
     if parsed.scheme not in ("http", "https"):
-        raise ValueError(f"只能打开 http 和 https 的网址，不支持 {parsed.scheme}:")
+        raise _FetchFailed(
+            f"只能打开 http 和 https 的网址，不支持 {parsed.scheme}:",
+            outcome="blocked",
+            code="guardrail_rejected",
+        )
     if not allow_private and is_private_host(parsed.hostname or ""):
-        raise ValueError(f"不能访问本机或内网的地址：{parsed.hostname}")
+        raise _FetchFailed(
+            f"不能访问本机或内网的地址：{parsed.hostname}",
+            outcome="blocked",
+            code="guardrail_rejected",
+        )
 
     timeout_seconds = timeout_ms / 1000
     headers = {
@@ -113,80 +139,107 @@ def fetch_page(
         "Accept": "text/html,text/plain,text/markdown;q=0.9,*/*;q=0.5",
     }
     current = parsed
-    try:
-        with httpx.Client(
-            follow_redirects=False, timeout=timeout_seconds
-        ) as client:
-            for hops in range(6):
-                try:
-                    with client.stream(
-                        "GET", current.geturl(), headers=headers
-                    ) as response:
-                        status = response.status_code
-                        if status in REDIRECT_STATUSES:
-                            location = response.headers.get("location")
-                            if location:
-                                if hops == 5:
-                                    raise ValueError(
-                                        f"网页跳转次数太多：{url}。可以换搜索结果里的另一个网址"
-                                    )
-                                next_url = urljoin(current.geturl(), location)
-                                next_parsed = _parse_url(next_url)
-                                if next_parsed.scheme not in ("http", "https"):
-                                    raise ValueError(
-                                        f"只能打开 http 和 https 的网址，不支持 {next_parsed.scheme}:"
-                                    )
-                                if not allow_private and is_private_host(
-                                    next_parsed.hostname or ""
-                                ):
-                                    raise ValueError(
-                                        "网页跳转到了本机或内网的地址，不能访问"
-                                    )
-                                current = next_parsed
-                                continue
-                        if not 200 <= status < 300:
-                            raise ValueError(
-                                f"HTTP {status}：打不开 {url}。可以换搜索结果里的另一个网址"
-                            )
-                        content_type = response.headers.get("content-type", "")
-                        is_html = (
-                            re.search(r"html|xml", content_type, re.I) is not None
-                            or content_type == ""
+    with httpx.Client(follow_redirects=False, timeout=timeout_seconds) as client:
+        for hops in range(6):
+            try:
+                with client.stream("GET", current.geturl(), headers=headers) as response:
+                    status = response.status_code
+                    if status in REDIRECT_STATUSES:
+                        location = response.headers.get("location")
+                        if location:
+                            if hops == 5:
+                                raise _FetchFailed(
+                                    f"网页跳转次数太多：{url}。可以换搜索结果里的另一个网址",
+                                    code="too_many_redirects",
+                                )
+                            next_url = urljoin(current.geturl(), location)
+                            next_parsed = _parse_url(next_url)
+                            if next_parsed.scheme not in ("http", "https"):
+                                raise _FetchFailed(
+                                    f"只能打开 http 和 https 的网址，不支持 {next_parsed.scheme}:",
+                                    outcome="blocked",
+                                    code="guardrail_rejected",
+                                )
+                            if not allow_private and is_private_host(
+                                next_parsed.hostname or ""
+                            ):
+                                raise _FetchFailed(
+                                    "网页跳转到了本机或内网的地址，不能访问",
+                                    outcome="blocked",
+                                    code="guardrail_rejected",
+                                )
+                            current = next_parsed
+                            continue
+                    if not 200 <= status < 300:
+                        raise _FetchFailed(
+                            f"HTTP {status}：打不开 {url}。可以换搜索结果里的另一个网址",
+                            code="http_error",
+                            metadata={"status": status},
                         )
-                        if not is_html and re.search(
-                            r"^text/|json", content_type, re.I
-                        ) is None:
-                            raise ValueError(
-                                f"这个网址的内容不是网页，而是 {content_type.split(';')[0]}。"
-                                "fetch_page 只能读网页和纯文本"
-                            )
-                        final_url = current.geturl()
-                        raw = _read_limited(response, max_bytes)
-                        text = _decode(
-                            raw, _detect_charset(content_type, raw[:2048])
+                    content_type = response.headers.get("content-type", "")
+                    is_html = (
+                        re.search(r"html|xml", content_type, re.I) is not None
+                        or content_type == ""
+                    )
+                    if not is_html and re.search(
+                        r"^text/|json", content_type, re.I
+                    ) is None:
+                        raise _FetchFailed(
+                            f"这个网址的内容不是网页，而是 {content_type.split(';')[0]}。"
+                            "fetch_page 只能读网页和纯文本",
+                            code="unsupported_content_type",
+                            metadata={"content_type": content_type},
                         )
-                        if not is_html:
-                            return FetchedPage(
-                                url=final_url, title="", markdown=text.strip()
-                            )
-                        page = html_to_markdown(text, final_url)
+                    final_url = current.geturl()
+                    raw = _read_limited(response, max_bytes)
+                    text = _decode(raw, _detect_charset(content_type, raw[:2048]))
+                    if not is_html:
                         return FetchedPage(
-                            url=final_url,
-                            title=page.title,
-                            markdown=page.markdown,
+                            url=final_url, title="", markdown=text.strip()
                         )
-                except ValueError:
-                    raise
-                except httpx.TimeoutException:
-                    raise ValueError(
-                        f"打开网页超时（{timeout_seconds:g} 秒）：{url}。"
-                        "可以换搜索结果里的另一个网址"
-                    ) from None
-                except httpx.HTTPError as error:
-                    raise ValueError(
-                        f"打不开这个网址：{url}（{error}）。"
-                        "可以换搜索结果里的另一个网址"
-                    ) from error
-    except ValueError:
-        raise
-    raise ValueError(f"打不开这个网址：{url}。可以换搜索结果里的另一个网址")
+                    page = html_to_markdown(text, final_url)
+                    return FetchedPage(
+                        url=final_url,
+                        title=page.title,
+                        markdown=page.markdown,
+                    )
+            except httpx.TimeoutException:
+                raise _FetchFailed(
+                    f"打开网页超时（{timeout_seconds:g} 秒）：{url}。"
+                    "可以换搜索结果里的另一个网址",
+                    code="timeout",
+                ) from None
+            except httpx.HTTPError as error:
+                raise _FetchFailed(
+                    f"打不开这个网址：{url}（{error}）。"
+                    "可以换搜索结果里的另一个网址",
+                    code="network_error",
+                ) from error
+    raise _FetchFailed(
+        f"打不开这个网址：{url}。可以换搜索结果里的另一个网址",
+        code="fetch_failed",
+    )
+
+
+def fetch_page(
+    url: str,
+    *,
+    timeout_ms: int = 15_000,
+    max_bytes: int = 2_000_000,
+    allow_private: bool = False,
+) -> OperationResult[FetchedPage]:
+    try:
+        page = _fetch_page(
+            url,
+            timeout_ms=timeout_ms,
+            max_bytes=max_bytes,
+            allow_private=allow_private,
+        )
+    except _FetchFailed as error:
+        return OperationResult(
+            outcome=error.outcome,
+            code=error.code,
+            message=str(error),
+            metadata=error.metadata,
+        )
+    return OperationResult(value=page)

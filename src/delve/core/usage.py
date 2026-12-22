@@ -1,4 +1,3 @@
-import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -100,7 +99,3 @@ def _format_cost(cost: float) -> str:
     if cost < 0.0001:
         return "不到 0.0001 元"
     return f"{cost:.4f} 元"
-
-
-def parse_price_from_env() -> Price | None:
-    return parse_price(os.environ.get("OPENAI_PRICE"))

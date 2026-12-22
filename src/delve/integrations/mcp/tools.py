@@ -5,7 +5,7 @@ from typing import Any, Protocol
 from mcp import types as mcp_types
 from pydantic import RootModel
 
-from ...core.tool import Tool
+from ...core.tool import Tool, ToolFailure
 
 MAX_TOOL_NAME = 64
 
@@ -72,7 +72,10 @@ def wrap_mcp_tool(
         result = client.call_tool(definition.name, arguments)
         text = format_tool_result(result)
         if result.is_error:
-            raise ValueError(text or "MCP 服务器返回了错误，但没有说明原因")
+            raise ToolFailure(
+                text or "MCP 服务器返回了错误，但没有说明原因",
+                metadata={"server": server, "remote_tool": definition.name},
+            )
         return text
 
     return Tool(

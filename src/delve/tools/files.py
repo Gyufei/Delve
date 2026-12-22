@@ -3,7 +3,7 @@ import os
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.text import truncate
-from ..core.tool import Tool, ToolContext, define_tool
+from ..core.tool import Tool, ToolBlockedError, ToolContext, define_tool
 
 MAX_READ_CHARS = 20_000
 
@@ -25,7 +25,9 @@ def resolve_inside(root: str, path: str) -> str:
     full = os.path.abspath(os.path.join(root, path))
     rel = os.path.relpath(full, os.path.abspath(root))
     if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
-        raise ValueError(f"路径 {path} 在工作目录之外，不能访问。请使用相对于工作目录的路径")
+        raise ToolBlockedError(
+            f"路径 {path} 在工作目录之外，不能访问。请使用相对于工作目录的路径"
+        )
     return full
 
 
@@ -35,7 +37,7 @@ def ensure_real_inside(root: str, full: str, path: str) -> None:
     def check(real: str) -> None:
         rel = os.path.relpath(real, real_root)
         if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
-            raise ValueError(f"路径 {path} 指向工作目录之外，不能访问")
+            raise ToolBlockedError(f"路径 {path} 指向工作目录之外，不能访问")
 
     current = full
     while True:
