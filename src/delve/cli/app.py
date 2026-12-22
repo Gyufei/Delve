@@ -9,18 +9,37 @@ from typing import TextIO, cast
 from dotenv import load_dotenv
 
 from ..core.agent import describe_status
+from ..core.clock import format_timestamp
 from ..core.context import ContextBudget
+from ..core.memory import create_memory_store, memory_section
 from ..core.prompts import RESEARCH_PROMPT, date_section
-from ..core.session import CompactConfig, Session, TurnOptions
+from ..core.session import (
+    CompactConfig,
+    Session,
+    SessionRestore,
+    TurnOptions,
+)
+from ..core.session_store import (
+    SavedSession,
+    create_session_store,
+    new_session_id,
+    title_of,
+)
 from ..core.tool import ApprovalRequest, Tool, offload_large_results
 from ..core.types import Model
 from ..core.usage import Usage, calc_cost, format_usage
 from ..integrations.mcp import McpHost, connect_mcp_servers, load_mcp_config
 from ..integrations.search import SearchProvider, search_provider_from_env
-from ..integrations.web import SourceRegistry, create_source_registry, format_references
+from ..integrations.web import (
+    SourceRegistry,
+    create_source_registry,
+    format_references,
+    format_source_line,
+)
 from ..llm.providers import Provider, create_model, provider_from_env
 from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
 from ..tools import create_tools
+from ..tools.memory import create_memory_tools
 from .commands import CommandHandler
 from .config import (
     context_window_from_env,
@@ -29,6 +48,7 @@ from .config import (
     price_of,
     workspace_dir_from_env,
 )
+from .research import research, unique_tools
 from .render import (
     ERROR_HINTS,
     create_printer,
@@ -76,6 +96,9 @@ def run_cli(
     mcp: McpHost | None = None,
     context_window: int | None = None,
     now: Callable[[], datetime] | None = None,
+    memory_dir: str | Path | None = None,
+    sessions_dir: str | Path | None = None,
+    resume: str | None = None,
 ) -> Session:
     def write(text: str) -> None:
         output_stream.write(text)
@@ -91,6 +114,20 @@ def run_cli(
     docs_dir = docs_dir_from_env()
     sources = create_source_registry()
     docs_tools = _create_docs_tools(docs_dir, sources) if docs_dir is not None else []
+    clock = now or (lambda: datetime.now().astimezone())
+    workspace_path = Path(workspace)
+    memory_path = (
+        Path(memory_dir)
+        if memory_dir is not None
+        else workspace_path / ".delve" / "memory"
+    )
+    sessions_path = (
+        Path(sessions_dir)
+        if sessions_dir is not None
+        else workspace_path / ".delve" / "sessions"
+    )
+    memory_store = create_memory_store(memory_path, clock)
+    session_store = create_session_store(sessions_path)
     cost = 0.0
     priced_all = True
 
@@ -113,34 +150,89 @@ def run_cli(
     window = context_window if context_window is not None else context_window_from_env()
     # 太长的工具结果写进工作目录的 .context/results/，上下文里只放开头和文件的位置
     tools = offload_large_results(
-        [
-            *create_tools(workspace, search=resolved_search, sources=sources),
-            *docs_tools,
-            *(mcp.tools if mcp is not None else []),
-        ],
+        unique_tools(
+            [
+                *create_tools(workspace, search=resolved_search, sources=sources),
+                *docs_tools,
+                *create_memory_tools(memory_store),
+                *(mcp.tools if mcp is not None else []),
+            ]
+        ),
         workspace,
     )
-    session = Session(
-        make_model(current_provider),
-        tools,
-        system_prompt=RESEARCH_PROMPT,
-        budget=ContextBudget(context_window=window),
-        compact=CompactConfig(threshold_tokens=math.floor(window * 0.6)),
-    )
-    clock = now or datetime.now
+
+    def make_session(
+        model: Model, restore: SessionRestore | None = None
+    ) -> Session:
+        return Session(
+            model,
+            tools,
+            system_prompt=RESEARCH_PROMPT,
+            budget=ContextBudget(context_window=window),
+            compact=CompactConfig(threshold_tokens=math.floor(window * 0.6)),
+            restore=restore,
+        )
+
+    initial_now = clock()
+    session = make_session(make_model(current_provider))
+    session_id = new_session_id(initial_now)
+    created_at = format_timestamp(initial_now)
+
+    def save_session(current: Session) -> None:
+        try:
+            session_store.save(
+                SavedSession(
+                    id=session_id,
+                    title=title_of(current.messages),
+                    model=current.model.name,
+                    messages=current.messages,
+                    usage=current.usage,
+                    turns=current.turns,
+                    created=created_at,
+                    updated=format_timestamp(clock()),
+                )
+            )
+        except Exception as error:
+            write(f"（保存会话失败：{error}）\n")
+
+    def start_new_session(model: Model) -> Session:
+        nonlocal session_id, created_at
+        new_session = make_session(model)
+        current = clock()
+        session_id = new_session_id(current)
+        created_at = format_timestamp(current)
+        return new_session
+
+    def restore_session(session_ref: str, model: Model) -> Session:
+        nonlocal session_id, created_at
+        saved = session_store.load(session_ref)
+        restored = make_session(
+            model,
+            SessionRestore(
+                messages=saved.messages,
+                usage=saved.usage,
+                turns=saved.turns,
+            ),
+        )
+        session_id = saved.id
+        created_at = saved.created
+        note = (
+            f"，当时用的是 {saved.model}"
+            if saved.model != model.name
+            else ""
+        )
+        write(
+            f"已恢复会话 {saved.id}：{saved.title}"
+            f"（{saved.turns} 轮{note}）\n"
+        )
+        return restored
 
     def totals() -> str:
-        return format_totals(session.turns, session.usage, cost, priced_all)
+        return format_totals(
+            handler.session.turns, handler.session.usage, cost, priced_all
+        )
 
-    def count_cost(usage: Usage) -> None:
-        nonlocal cost, priced_all
-        price = price_of(commands.provider)
-        if price:
-            cost += calc_cost(usage, price)
-        else:
-            priced_all = False
-
-    commands = CommandHandler(
+    handler = CommandHandler(
         session=session,
         sources=sources,
         mcp=mcp,
@@ -148,7 +240,21 @@ def run_cli(
         write=write,
         make_model=make_model,
         totals=totals,
+        memory=memory_store,
+        sessions=session_store,
+        new_session=start_new_session,
+        resume_session=restore_session,
+        current_session_id=lambda: session_id,
+        research=lambda question: run_research(question),
     )
+
+    def count_cost(usage: Usage) -> None:
+        nonlocal cost, priced_all
+        price = price_of(handler.provider)
+        if price:
+            cost += calc_cost(usage, price)
+        else:
+            priced_all = False
 
     approval_lock = threading.Lock()
 
@@ -160,12 +266,17 @@ def run_cli(
 
     def run_turn(text: str) -> None:
         print_piece = create_printer(write)
+        current_session = handler.session
 
         def on_tool_call(call, tool_result) -> None:
             print_piece("tool", format_tool_call(call, tool_result))
 
         try:
-            result = session.send(
+            remembered = memory_section(memory_store)
+            dynamic = [date_section(clock())]
+            if remembered is not None:
+                dynamic.append(remembered)
+            result = current_session.send(
                 text,
                 TurnOptions(
                     on_reasoning=lambda piece: print_piece("thinking", piece),
@@ -173,15 +284,14 @@ def run_cli(
                     on_tool_call=on_tool_call,
                     on_usage=count_cost,
                     confirm=confirm,
-                    dynamic=[date_section(clock())],
+                    dynamic=dynamic,
                     on_compact=lambda info: write(f"{describe_compact(info)}\n\n"),
                 ),
             )
             references = format_references(result.answer, sources)
             if references.cited:
                 lines = "\n".join(
-                    f"[{source.id}] {source.title or '（无标题）'} {source.url}"
-                    for source in references.cited
+                    format_source_line(source) for source in references.cited
                 )
                 write(f"\n\n来源：\n{lines}")
             if references.unknown:
@@ -190,10 +300,60 @@ def run_cli(
             if result.outcome != "ok":
                 write(f"\n\n（{describe_status(result)}）")
             write(
-                f"\n\n本轮：{format_usage(result.usage, price_of(commands.provider))}\n"
+                f"\n\n本轮：{format_usage(result.usage, price_of(handler.provider))}\n"
             )
+            save_session(current_session)
         except KeyboardInterrupt:
             write("\n（已中断，这一轮不会记进对话历史）\n")
+        except Exception as error:
+            hint = ERROR_HINTS.get(classify_error(error).kind)
+            suffix = f"。{hint}" if hint else ""
+            write(f"\n（出错了：{error}{suffix}）\n")
+
+    def run_research(question: str) -> None:
+        print_piece = create_printer(write)
+        streamed = False
+
+        def on_text(piece: str) -> None:
+            nonlocal streamed
+            streamed = True
+            print_piece("text", piece)
+
+        try:
+            outcome = research(
+                question,
+                model=handler.session.model,
+                tools=tools,
+                sources=sources,
+                memory=memory_store,
+                now=clock,
+                on_reasoning=lambda piece: print_piece("thinking", piece),
+                on_text=on_text,
+                on_tool_call=lambda call, tool_result: print_piece(
+                    "tool", format_tool_call(call, tool_result)
+                ),
+                confirm=confirm,
+            )
+            if not streamed and outcome.result.answer:
+                print_piece("text", outcome.result.answer)
+            if outcome.report.cited:
+                lines = "\n".join(
+                    format_source_line(source)
+                    for source in outcome.report.cited
+                )
+                write(f"\n\n来源：\n{lines}")
+            if not outcome.report.ok:
+                write(
+                    f"\n\n（引用检查：{'；'.join(outcome.report.problems)}）"
+                )
+            if outcome.result.outcome != "ok":
+                write(f"\n\n（{describe_status(outcome.result)}）")
+            write(
+                f"\n\n本次研究："
+                f"{format_usage(outcome.result.usage, price_of(handler.provider))}\n"
+            )
+        except KeyboardInterrupt:
+            write("\n（已中断，这次研究不会记进对话历史）\n")
         except Exception as error:
             hint = ERROR_HINTS.get(classify_error(error).kind)
             suffix = f"。{hint}" if hint else ""
@@ -206,7 +366,7 @@ def run_cli(
     )
     docs_info = f" · 文档 {docs_dir}" if docs_dir is not None else ""
     write(
-        f"delve · {session.model.name} · {search_info}{docs_info} · 工作目录 {workspace}\n"
+        f"delve · {handler.session.model.name} · {search_info}{docs_info} · 工作目录 {workspace}\n"
         "输入 /help 查看命令\n"
     )
     if mcp is not None and mcp.servers:
@@ -215,6 +375,11 @@ def run_cli(
         write(
             f"MCP 服务器：连上了 {ok}/{len(mcp.servers)} 个，共 {len(mcp.tools)} 个工具{hint}\n"
         )
+    if resume:
+        try:
+            handler.session = restore_session(resume, handler.session.model)
+        except Exception as error:
+            write(f"恢复失败：{error}。开始新的对话\n")
     while True:
         try:
             line = ask("\n你 > ")
@@ -226,12 +391,12 @@ def run_cli(
         if not text:
             continue
         if text.startswith("/"):
-            action = commands.handle(text)
+            action = handler.handle(text)
             if action == "exit":
                 break
             if action == "compact":
                 try:
-                    info = session.compact(force=True)
+                    info = handler.session.compact(force=True)
                     write(
                         f"{describe_compact(info)}\n"
                         if info is not None
@@ -244,7 +409,16 @@ def run_cli(
             continue
         run_turn(text)
     write(f"\n再见！{totals()}\n")
-    return session
+    return handler.session
+
+
+def _resume_from_args(argv: list[str]) -> str | None:
+    if "--resume" not in argv:
+        return None
+    index = argv.index("--resume")
+    if index + 1 >= len(argv):
+        return None
+    return argv[index + 1]
 
 
 def main() -> None:
@@ -256,7 +430,13 @@ def main() -> None:
     connection = connect_mcp_servers(config) if config is not None else None
     mcp = connection.value if connection is not None else None
     try:
-        run_cli(sys.stdin, sys.stdout, str(workspace), mcp=mcp)
+        run_cli(
+            sys.stdin,
+            sys.stdout,
+            str(workspace),
+            mcp=mcp,
+            resume=_resume_from_args(sys.argv[1:]),
+        )
     finally:
         if mcp is not None:
             mcp.close()

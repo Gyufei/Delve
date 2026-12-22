@@ -1,15 +1,21 @@
 from collections.abc import Callable
 
+from ..core.memory import MemoryStore
 from ..core.session import Session
+from ..core.session_store import SessionStore
 from ..core.types import Model
 from ..integrations.mcp import McpHost
-from ..integrations.web import SourceRegistry
+from ..integrations.web import SourceRegistry, format_source_line
 from ..llm.providers import PROVIDERS, Provider
 
 HELP = """命令：
   /model [openai|anthropic]  查看或切换协议，对话历史保留
   /cost                      查看这次会话的用量和花费
-  /sources                   列出这次会话里搜到、读过的网页
+  /memory                    列出记住的事
+  /sessions                  列出保存的会话
+  /resume <id>               恢复一个保存的会话
+  /research <问题>           执行一次研究，查资料并检查引用
+  /sources                   列出这次会话里搜到、读过的网页和文档
   /mcp                       列出 MCP 服务器和它们的工具
   /context                   查看上一轮的上下文由哪些部分组成
   /compact                   把较早的对话压缩成摘要
@@ -30,6 +36,12 @@ class CommandHandler:
         write: Callable[[str], None],
         make_model: Callable[[Provider], Model],
         totals: Callable[[], str],
+        memory: MemoryStore | None = None,
+        sessions: SessionStore | None = None,
+        new_session: Callable[[Model], Session] | None = None,
+        resume_session: Callable[[str, Model], Session] | None = None,
+        current_session_id: Callable[[], str] | None = None,
+        research: Callable[[str], None] | None = None,
     ) -> None:
         self.session = session
         self.sources = sources
@@ -38,6 +50,12 @@ class CommandHandler:
         self._write = write
         self._make_model = make_model
         self._totals = totals
+        self.memory = memory
+        self.sessions = sessions
+        self._new_session = new_session
+        self._resume_session = resume_session
+        self._current_session_id = current_session_id
+        self._research = research
 
     def handle(self, text: str) -> str | None:
         write = self._write
@@ -53,16 +71,66 @@ class CommandHandler:
         if command == "/cost":
             write(f"{self._totals()}\n")
             return None
-        if command == "/sources":
-            items = self.sources.list()
-            if items:
+        if command == "/memory":
+            memories = self.memory.list() if self.memory is not None else []
+            if memories:
                 lines = "\n".join(
-                    f"[{item.id}] {item.title or '（无标题）'} {item.url}"
-                    for item in items
+                    f"- {memory.name}（{memory.type}）：{memory.content}"
+                    for memory in memories
                 )
                 write(f"{lines}\n")
             else:
+                write("还没有记住任何事\n")
+            return None
+        if command == "/sessions":
+            sessions = self.sessions.list() if self.sessions is not None else []
+            if not sessions:
+                write("还没有保存的会话\n")
+                return None
+            current_id = (
+                self._current_session_id()
+                if self._current_session_id is not None
+                else ""
+            )
+            for saved in sessions:
+                mark = "*" if saved.id == current_id else " "
+                updated = saved.updated[:16].replace("T", " ")
+                write(
+                    f"{mark} {saved.id}  {updated}  {saved.turns} 轮  "
+                    f"{saved.title}\n"
+                )
+            return None
+        if command == "/resume":
+            if not arg:
+                write("用法：/resume <id>，id 用 /sessions 查看\n")
+                return None
+            if self._resume_session is None:
+                write("恢复失败：没有配置会话存储\n")
+                return None
+            try:
+                self.session = self._resume_session(arg, self.session.model)
+            except Exception as error:
+                write(f"恢复失败：{error}\n")
+            return None
+        if command == "/sources":
+            items = self.sources.list()
+            if items:
+                lines = "\n".join(format_source_line(item) for item in items)
+                write(f"{lines}\n")
+            else:
                 write("还没有搜到或读过网页\n")
+            return None
+        if command == "/research":
+            question = (
+                text.split(None, 1)[1].strip() if len(parts) > 1 else ""
+            )
+            if not question:
+                write("用法：/research <问题>\n")
+                return None
+            if self._research is None:
+                write("研究功能没有配置\n")
+                return None
+            self._research(question)
             return None
         if command == "/mcp":
             if self.mcp is None or not self.mcp.servers:
@@ -104,8 +172,14 @@ class CommandHandler:
         if command == "/compact":
             return "compact"
         if command == "/clear":
-            session.clear()
-            write("已清空对话历史，开始新的对话\n")
+            if self._new_session is not None:
+                self.session = self._new_session(self.session.model)
+                write(
+                    "已开始新的对话。之前的对话已经保存，可以用 /resume 恢复\n"
+                )
+            else:
+                session.clear()
+                write("已清空对话历史，开始新的对话\n")
             return None
         if command == "/model":
             if not arg:

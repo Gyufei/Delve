@@ -5,5 +5,16 @@ from .fetch import (
     fetch_page,
     is_private_host,
 )
-from .references import References, format_references
+from .references import (
+    RESEARCH_TOOLS,
+    CitationReport,
+    References,
+    append_references,
+    check_citations,
+    cited_ids,
+    format_references,
+    format_source_line,
+    split_sentences,
+    used_research_tools,
+)
 from .sources import Source, SourceRegistry, create_source_registry

@@ -49,6 +49,13 @@ class TurnOptions:
     on_compact: Callable[[CompactInfo], None] | None = None
 
 
+@dataclass
+class SessionRestore:
+    messages: list[Message]
+    usage: Usage
+    turns: int
+
+
 class Session:
     def __init__(
         self,
@@ -59,6 +66,7 @@ class Session:
         system_prompt: str = SYSTEM_PROMPT,
         budget: ContextBudget | None = None,
         compact: CompactConfig | None = None,
+        restore: SessionRestore | None = None,
     ) -> None:
         self.model = model
         self.tools = tools
@@ -66,10 +74,25 @@ class Session:
         self.system_prompt = system_prompt
         self.budget = budget
         self._compact_config = compact
-        self._messages: list[Message] = []
-        self._usage = empty_usage()
-        self._turns = 0
+        self._messages: list[Message] = (
+            list(restore.messages) if restore is not None else []
+        )
+        self._usage = (
+            Usage(
+                input_tokens=restore.usage.input_tokens,
+                cached_tokens=restore.usage.cached_tokens,
+                output_tokens=restore.usage.output_tokens,
+                reasoning_tokens=restore.usage.reasoning_tokens,
+            )
+            if restore is not None
+            else empty_usage()
+        )
+        self._turns = restore.turns if restore is not None else 0
         self._last_context: ContextReport | None = None
+
+    @property
+    def messages(self) -> list[Message]:
+        return self._messages
 
     @property
     def usage(self) -> Usage:
