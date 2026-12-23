@@ -40,6 +40,7 @@ from ..llm.providers import Provider, create_model, provider_from_env
 from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
 from ..tools import create_tools
 from ..tools.memory import create_memory_tools
+from ..tools.plan import create_plan_board, create_plan_tool, format_plan
 from .commands import CommandHandler
 from .config import (
     context_window_from_env,
@@ -148,6 +149,7 @@ def run_cli(
         return with_retry(create_model(name), RetryOptions(on_retry=on_retry))
 
     window = context_window if context_window is not None else context_window_from_env()
+    plan = create_plan_board()
     # 太长的工具结果写进工作目录的 .context/results/，上下文里只放开头和文件的位置
     tools = offload_large_results(
         unique_tools(
@@ -155,6 +157,7 @@ def run_cli(
                 *create_tools(workspace, search=resolved_search, sources=sources),
                 *docs_tools,
                 *create_memory_tools(memory_store),
+                create_plan_tool(plan),
                 *(mcp.tools if mcp is not None else []),
             ]
         ),
@@ -241,6 +244,7 @@ def run_cli(
         make_model=make_model,
         totals=totals,
         memory=memory_store,
+        plan=plan,
         sessions=session_store,
         new_session=start_new_session,
         resume_session=restore_session,
@@ -264,12 +268,18 @@ def run_cli(
             answer = ask("允许吗？(y/N) ")
             return answer is not None and answer.strip().lower() in ("y", "yes")
 
+    def format_display_tool_call(call, tool_result) -> str:
+        if call.function.name == "update_plan" and tool_result.outcome == "ok":
+            lines = format_plan(plan.steps).splitlines()
+            return "✓ 计划\n" + "\n".join(f"  {line}" for line in lines)
+        return format_tool_call(call, tool_result)
+
     def run_turn(text: str) -> None:
         print_piece = create_printer(write)
         current_session = handler.session
 
         def on_tool_call(call, tool_result) -> None:
-            print_piece("tool", format_tool_call(call, tool_result))
+            print_piece("tool", format_display_tool_call(call, tool_result))
 
         try:
             remembered = memory_section(memory_store)
@@ -330,7 +340,7 @@ def run_cli(
                 on_reasoning=lambda piece: print_piece("thinking", piece),
                 on_text=on_text,
                 on_tool_call=lambda call, tool_result: print_piece(
-                    "tool", format_tool_call(call, tool_result)
+                    "tool", format_display_tool_call(call, tool_result)
                 ),
                 confirm=confirm,
             )

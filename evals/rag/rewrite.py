@@ -1,7 +1,7 @@
-from ..core.types import ChatRequest, Model, SystemMessage, UserMessage
-from .hybrid import Retriever, SearchMode, reciprocal_rank_fusion
-from .rerank import extract_json
-from .vector_store import SearchHit
+from delve.core.types import ChatRequest, Model, SystemMessage, UserMessage
+from delve.rag.hybrid import Retriever, SearchMode, reciprocal_rank_fusion
+from delve.rag.rerank import extract_json
+from delve.rag.vector_store import SearchHit
 
 REWRITE_PROMPT = """把用户的问题改写成适合在技术文档里检索的查询。
 - 写出 2 到 3 个查询，用文档里可能出现的说法，比如把「半夜出事」改成「故障 应急 回滚」

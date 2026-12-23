@@ -7,13 +7,14 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from ..llm.providers import create_model, provider_from_env
-from .embeddings import create_openai_embedder, embedding_config_from_env
-from .hybrid import create_retriever
-from .indexer import index_directory
-from .rerank import create_llm_reranker
+from delve.llm.providers import create_model, provider_from_env
+from delve.rag.embeddings import create_openai_embedder, embedding_config_from_env
+from delve.rag.hybrid import create_retriever
+from delve.rag.indexer import index_directory
+from delve.rag.rerank import create_llm_reranker
+from delve.rag.vector_store import SearchHit, create_vector_store
+
 from .rewrite import multi_query_search, rewrite_query
-from .vector_store import SearchHit, create_vector_store
 
 
 @dataclass
@@ -132,7 +133,7 @@ def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
     if len(args) < 2:
         print(
-            "用法：python -m delve.rag.eval <文档目录> <问答集.json> [k]",
+            "用法：python -m evals.rag.eval <文档目录> <问答集.json> [k]",
             file=sys.stderr,
         )
         raise SystemExit(1)

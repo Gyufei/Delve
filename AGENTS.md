@@ -13,6 +13,7 @@
 uv sync
 uv run delve
 .venv/bin/delve
+uv run pytest
 ```
 
 ## 关键约束

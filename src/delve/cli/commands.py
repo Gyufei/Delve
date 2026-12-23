@@ -7,6 +7,7 @@ from ..core.types import Model
 from ..integrations.mcp import McpHost
 from ..integrations.web import SourceRegistry, format_source_line
 from ..llm.providers import PROVIDERS, Provider
+from ..tools.plan import PlanBoard, format_plan
 
 HELP = """命令：
   /model [openai|anthropic]  查看或切换协议，对话历史保留
@@ -16,6 +17,7 @@ HELP = """命令：
   /resume <id>               恢复一个保存的会话
   /research <问题>           执行一次研究，查资料并检查引用
   /sources                   列出这次会话里搜到、读过的网页和文档
+  /plan                      查看当前的研究计划
   /mcp                       列出 MCP 服务器和它们的工具
   /context                   查看上一轮的上下文由哪些部分组成
   /compact                   把较早的对话压缩成摘要
@@ -37,6 +39,7 @@ class CommandHandler:
         make_model: Callable[[Provider], Model],
         totals: Callable[[], str],
         memory: MemoryStore | None = None,
+        plan: PlanBoard | None = None,
         sessions: SessionStore | None = None,
         new_session: Callable[[Model], Session] | None = None,
         resume_session: Callable[[str, Model], Session] | None = None,
@@ -51,6 +54,7 @@ class CommandHandler:
         self._make_model = make_model
         self._totals = totals
         self.memory = memory
+        self.plan = plan
         self.sessions = sessions
         self._new_session = new_session
         self._resume_session = resume_session
@@ -70,6 +74,13 @@ class CommandHandler:
             return None
         if command == "/cost":
             write(f"{self._totals()}\n")
+            return None
+        if command == "/plan":
+            steps = self.plan.steps if self.plan is not None else []
+            if steps:
+                write(f"{format_plan(steps)}\n")
+            else:
+                write("还没有计划。问题比较复杂时，研究助手会先列出计划\n")
             return None
         if command == "/memory":
             memories = self.memory.list() if self.memory is not None else []
@@ -172,6 +183,8 @@ class CommandHandler:
         if command == "/compact":
             return "compact"
         if command == "/clear":
+            if self.plan is not None:
+                self.plan.clear()
             if self._new_session is not None:
                 self.session = self._new_session(self.session.model)
                 write(

@@ -64,13 +64,14 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] RAG：embedding 客户端（分批发送、按 index 排序、沿用 OPENAI_* 配置）、按标题与段落切分并支持重叠硬切、JSON 持久化的暴力向量库（余弦相似度、元数据过滤、minScore、top-k）、按内容哈希增量建索引与检索命令行；设置 `DOCS_DIR` 后启动时自动同步索引并向 Agent 注册 `search_docs` / `grep_docs` / `read_doc` 工具
 - [x] 混合检索与 Agentic Search：BM25 关键词检索（jieba 中文分词）、RRF 按名次融合、向量 / 关键词 / 混合三种检索方式、对话模型重排、查询改写与多查询融合、grep 逐行查找、`search_docs` / `grep_docs` / `read_doc` 工具与文档来源登记、recall@k / MRR 评估对比
 - [x] 记忆：短期 / 长期记忆区分、Markdown 文件式记忆库（索引、同名更新、`ttl_days` 过期、关键词查找）、`remember` / `forget` / `recall` 工具、敏感信息写入前拦截、每轮 `<memory>` 动态注入、会话原子保存与损坏跳过、`/sessions`、`/resume`、`--resume` 恢复与中断工具调用修补
-- [x] 研究助手与引用：统一组装内置、网页、本地文档、记忆与 MCP 工具（重名只保留第一个、长结果落盘）、共享来源登记与编号、日期与记忆动态信息、最多 15 步；回答后附被引用来源（本地文档显示为「本地文档 路径」）并检查引用格式（未登记编号、查过资料但没有引用、数字句缺少来源、引用写在开头、自写来源列表），命令行用 `/research <问题>` 执行一次研究
+- [x] 研究助手与引用：统一组装内置、网页、本地文档、记忆、计划与 MCP 工具（重名只保留第一个、长结果落盘）、共享来源登记与编号、日期与记忆动态信息、最多 15 步；回答后附被引用来源（本地文档显示为「本地文档 路径」）并检查引用格式（未登记编号、查过资料但没有引用、数字句缺少来源、引用写在开头、自写来源列表），命令行用 `/research <问题>` 执行一次研究
+- [x] 计划与进度：`update_plan` 工具维护完整计划（`pending` / `in_progress` / `completed` / `failed`，失败需写明原因、同时只能有一步进行），每次更新返回整份计划与下一步提示；命令行更新计划时显示整份计划，可用 `/plan` 查看当前计划，`/clear` 会清空计划
 
 ### 复杂任务
 
 - [ ] Workflow 与 Agent 的取舍对比
 - [ ] 链式、路由与并行：问题分类路由到便宜模型、并行子查询与并发上限
-- [ ] 规划与任务分解：待办清单工具、失败重规划、计划可见
+- [ ] 自动规划执行与失败重规划：先规划后执行，失败后根据已有结果重新规划剩余步骤
 - [ ] 反思与自检：生成-评估循环、引用核查
 - [ ] 子 Agent：编排者-执行者、上下文隔离、并行子 Agent 与成本控制
 - [ ] 多 Agent 协作：交接、共享状态、防循环与成本失控
@@ -120,7 +121,7 @@ cp .env.example .env
 
 编辑 `.env`：
 
-- **模型**：填写 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`（任何 OpenAI 兼容接口都可以，也可以本地 Ollama）；可选填 `OPENAI_PRICE`（格式「输入,缓存命中的输入,输出」，元/百万 token）。
+- **模型**：填写 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`（任何 OpenAI 兼容接口都可以，也可以本地 Ollama）；可选填 `OPENAI_PRICE`（格式「输入,缓存命中的输入,输出」，元/百万 token）；可选填 `CHEAP_MODEL`（便宜的模型，用来做分类、回答简单的问题，和 `OPENAI_*` 用同一个服务，不填沿用 `OPENAI_MODEL`）。
 - **Anthropic**：填写 `ANTHROPIC_*` 并设置 `MODEL_PROVIDER=anthropic`。
 - **联网搜索**：设置 `SEARCH_PROVIDER`（`tavily` / `bocha` / `brave`）和对应的 `*_API_KEY`。
 - **本地文档**：设置 `DOCS_DIR` 并配置 `EMBEDDING_MODEL`。
@@ -154,6 +155,7 @@ uv run delve
 - `/resume <id>`：恢复一个保存的会话
 - `/research <问题>`：用研究助手流程独立执行一次研究，最多 15 步，不写入当前会话
 - `/sources`：列出本次会话里搜到、读过的网页和文档
+- `/plan`：查看当前的研究计划
 - `/mcp`：列出 MCP 服务器和它们的工具
 - `/context`：查看上一轮的上下文由哪些部分组成
 - `/compact`：把较早的对话压缩成摘要
@@ -169,6 +171,7 @@ uv run delve
 - **上下文查看**：`/context` 显示上一轮各部分的 token 估算与丢弃情况；`/cost` 显示缓存命中率、用量和花费。
 - **长上下文维护**：工具结果超过 4000 个字符时写入工作目录的 `.context/results/`，上下文只保留开头和文件位置；历史（含工具定义）超过上下文窗口的 60% 时先清理较早几轮的长工具输出，仍超过就用模型把更早的对话按固定结构压缩成摘要并保留最近两轮，也可以用 `/compact` 手动压缩。
 - **来源与引用**：联网搜索、读取网页和检索本地文档时，回答会用 `[编号]` 标明来源并附上引用列表；本地文档在来源列表和 `/sources` 中显示为 `本地文档 路径`。
+- **计划**：问题要查三件以上时，Agent 会用 `update_plan` 列出计划并按步骤更新状态；每次更新显示整份计划，`/plan` 可随时查看当前计划，`/clear` 会清空计划。
 - **本地文档**：配置 `DOCS_DIR` 时，启动会增量同步 `<DOCS_DIR>/.rag/index.json` 并向 Agent 注册 `search_docs`、`grep_docs`、`read_doc` 三个工具；未配置时不会读取 embedding 配置。
 - **工具确认**：写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认，默认不同意。
 - **MCP 工具**：工具名会加上 `服务器名__工具名` 前缀；只有配置了 `trust` 或服务器声明只读（`readOnlyHint`）的工具才免于确认；`/mcp` 可查看连接状态、协议版本和工具列表。
@@ -197,9 +200,10 @@ uv run python -m delve.rag.indexer search ~/notes "服务上线之前需要做�
 评估脚本可以比较对话模型重排、查询改写与多查询融合：
 
 ```bash
-uv run python -m delve.rag.eval <文档目录> <问答集.json> [k]
+uv run python -m evals.rag.eval <文档目录> <问答集.json> [k]
 ```
 
+- 示例问答集与文档在 `evals/rag/`，可以直接运行 `uv run python -m evals.rag.eval evals/rag/docs evals/rag/qa.json`。
 - 问答集是 JSON 数组，每项包含 `question`、`path`、`heading`（答案所在块），可选 `answer` 和 `kind`。
 - 运行后输出向量、关键词、混合、混合 + 重排、改写 + 混合的 recall@k、MRR 和按 `kind` 分组的对比表。
 
@@ -237,11 +241,11 @@ uv run python -m delve.rag.eval <文档目录> <问答集.json> [k]
 
 ```
 delve/
-├── pyproject.toml            # 依赖：httpx、jieba、pydantic、python-dotenv、mcp
+├── pyproject.toml            # 依赖：httpx、jieba、pydantic、python-dotenv、mcp；开发依赖：pytest、pytest-asyncio
 ├── .env.example              # 环境变量模板
 ├── src/delve/
 │   ├── __init__.py / __main__.py            # 入口，转发到 cli.main
-│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、记忆与会话目录、会话循环、自动保存与 --resume 恢复、中断处理）、commands.py（/model /cost /memory /sessions /resume /research /context /compact /sources /mcp /clear 等命令）、research.py（一次性研究流程与工具去重）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
+│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、记忆与会话目录、计划板、会话循环、自动保存与 --resume 恢复、中断处理）、commands.py（/model /cost /memory /sessions /resume /research /context /compact /sources /plan /mcp /clear 等命令）、research.py（一次性研究流程与工具去重）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
 │   ├── core/                 # Agent 核心（只依赖自身）
 │   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
 │   │   ├── session.py        # 多轮对话会话：历史延续与清空、累计用量、中途切换模型、历史自动压缩、从保存状态恢复
@@ -249,33 +253,35 @@ delve/
 │   │   ├── memory.py         # 长期记忆：敏感信息检查、Markdown 序列化与解析、文件式记忆库、过期清理、记忆动态信息
 │   │   ├── clock.py          # UTC 时间戳格式化与解析
 │   │   ├── tool.py           # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、并行执行、长结果落盘
+│   │   ├── parallel.py       # 并发执行器：map_limit()（并发上限、结果按输入顺序、单项失败不影响其他项、取消未开始项）与 fulfilled()
 │   │   ├── context.py        # 上下文工程：token 估算、按预算组装与整轮裁剪历史、动态信息
 │   │   ├── compact/          # 长上下文维护：prune.py（清理旧工具输出与历史 token 统计）、summary.py（摘要压缩）
 │   │   ├── types.py          # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
 │   │   ├── usage.py          # token 用量解析、单价解析、费用计算与格式化
-│   │   ├── prompts.py        # 默认 system prompt、研究助手 system prompt、日期动态信息与记忆规则
+│   │   ├── prompts.py        # 默认 system prompt、研究助手 system prompt、日期动态信息与计划、记忆规则
 │   │   ├── text.py           # 文本辅助：长文本分页（paginate）与截断（truncate）
 │   │   └── diagnostics.py    # 观测辅助：缓存命中率统计
 │   ├── llm/                  # 模型协议层：
 │   │   ├── openai.py         # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
 │   │   ├── anthropic.py      # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算
-│   │   ├── providers.py      # 按协议创建模型：create_model()、provider_from_env()
+│   │   ├── providers.py      # 按协议创建模型：create_model()、create_cheap_model()、provider_from_env()
 │   │   ├── retry.py          # 错误分类与重试包装：with_retry()、退避、Retry-After、单次调用超时
 │   │   ├── sse.py            # 手写 SSE 解析器
 │   │   └── errors.py         # ModelError / NetworkError 与响应到错误的转换
-│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、remember / forget / recall（memory.py）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）
+│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、remember / forget / recall（memory.py）、update_plan 与计划校验/格式化（plan.py）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）
 │   ├── integrations/         # 外部接入：
 │   │   ├── mcp/              # 配置解析与环境变量展开（config.py）、工具转换与审批规则（tools.py）、官方 SDK 连接（client.py）、多服务器状态与容错（host.py）
 │   │   ├── web/              # 带过期时间的缓存（cache.py）、来源登记（sources.py）、抓取与内网地址检查（fetch.py）、引用整理、来源展示与引用格式检查（references.py）
 │   │   ├── search.py         # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
 │   │   └── html.py           # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
-│   └── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、对话模型重排（rerank.py）、查询改写（rewrite.py，评估使用）、grep（grep.py）、评估对比（eval.py）、增量索引与检索命令行（indexer.py）
-└── tests/                    # 离线测试（后续补充）
+│   └── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、对话模型重排（rerank.py）、grep（grep.py）、增量索引与检索命令行（indexer.py）
+├── evals/                    # 评估（不在主链路上）：rag/eval.py（检索对比）、rag/rewrite.py（查询改写）、rag/qa.json 与 rag/docs/（示例问答集与文档）、runs/（运行结果）
+└── tests/                    # 主链路离线测试（pytest），按 src/delve 分层；tests/evals/ 放评估相关测试，tests/fixtures/ 放本地 MCP 夹具
 ```
 
 ## 开发约定
 
 - **小步迭代**：各个功能点尽可能独立实现,渐进式升级,方便快速插拔和调试
-- **离线可测**：测试用本地模拟的模型服务，不需要真实 API Key
+- **离线可测**：测试用本地模拟的模型服务，不需要真实 API Key；使用 `uv run pytest` 运行 `tests/` 下的测试
 - **最小依赖**：除非明确需要，不引入新的第三方库；能用标准库和现有依赖手写的，就手写
 - **环境变量**：模型地址、Key、模型名、单价等全部通过 `.env` 或环境变量配置，模板见 `.env.example`
