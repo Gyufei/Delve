@@ -1,4 +1,5 @@
 import io
+import json
 import re
 import shutil
 from datetime import datetime, timezone
@@ -62,7 +63,7 @@ def test_tool_calls_are_displayed(workspace, mock_llm):
 
 def test_help_and_unknown_command(workspace, mock_llm):
     text, _ = run_cli_text(["/help", "/foo", "/exit"], workspace)
-    for command in ["/model", "/cost", "/plan", "/clear", "/exit"]:
+    for command in ["/model", "/cost", "/plan", "/clear", "/verify", "/exit"]:
         assert command in text
     assert "不认识的命令" in text
     assert mock_llm.requests == []
@@ -363,3 +364,38 @@ def test_research_without_research_tools_skips_citation_check(workspace, mock_ll
     text, _ = run_cli_text(["/research 你好", "/exit"], workspace)
     assert "引用检查" not in text
     assert "本次研究：" in text
+
+
+def test_verify_command_checks_last_answer(workspace, mock_llm, web_fixture):
+    search = create_tavily_search(
+        API_KEY, base_url=f"{web_fixture.base}/tavily"
+    )
+    mock_llm.reply(
+        tool_calls=[{"name": "web_search", "arguments": {"query": "潮汐协议 3.0"}}]
+    ).reply(
+        content="潮汐协议 3.0 于 2026 年 3 月发布 [1]。"
+    ).reply(
+        content=json.dumps(
+            {
+                "verdict": "supported",
+                "quote": "潮汐协议 3.0 于 2026 年 3 月发布",
+                "reason": "原文写了",
+            },
+            ensure_ascii=False,
+        )
+    )
+    text, _ = run_cli_text(
+        ["潮汐协议 3.0 什么时候发布？", "/verify", "/exit"],
+        workspace,
+        search=search,
+    )
+    assert "核查中……" in text
+    assert (
+        "✓ 潮汐协议 3.0 于 2026 年 3 月发布 [1]。\n"
+        "核查了 1 句，1 句有来源支撑" in text
+    )
+
+
+def test_verify_command_without_answer(workspace, mock_llm):
+    text, _ = run_cli_text(["/verify", "/exit"], workspace)
+    assert "还没有可以核查的回答" in text

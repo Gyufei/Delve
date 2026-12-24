@@ -80,7 +80,9 @@ def create_web_tools(
                 "可以换一种说法，或者用更短、更通用的关键词"
             )
         lines = [
-            _format_result(sources.add(result.url, result.title), result)
+            _format_result(
+                sources.add(result.url, result.title, result.snippet), result
+            )
             for result in results
         ]
         return (
@@ -102,7 +104,7 @@ def create_web_tools(
                 )
             fetched = result.value
             page_cache.set(input.url, fetched)
-        source = sources.add(fetched.url, fetched.title)
+        source = sources.add(fetched.url, fetched.title, fetched.markdown)
         if not fetched.markdown:
             return (
                 f"来源 [{source.id}]：{fetched.title or fetched.url}\n"

@@ -90,7 +90,9 @@ def create_docs_tools(options: DocsToolsOptions) -> list[Tool]:
     def label(hit: SearchHit, index: int) -> int:
         if options.sources is None:
             return index + 1
-        return options.sources.add(doc_url(hit.chunk.path), hit.chunk.path).id
+        return options.sources.add(
+            doc_url(hit.chunk.path), hit.chunk.path, hit.chunk.text
+        ).id
 
     def search_docs(input: Any, context: ToolContext) -> str:
         mode: SearchMode = (
@@ -152,7 +154,7 @@ def create_docs_tools(options: DocsToolsOptions) -> list[Tool]:
                 "先用 search_docs 或 grep_docs 找到它的路径"
             ) from error
         source = (
-            options.sources.add(doc_url(input.path), input.path)
+            options.sources.add(doc_url(input.path), input.path, text)
             if options.sources is not None
             else None
         )

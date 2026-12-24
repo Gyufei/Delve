@@ -53,11 +53,35 @@ class _State:
         self.requests: list[dict[str, Any]] = []
         self.anthropic_requests: list[dict[str, Any]] = []
         self.embedding_requests: list[dict[str, Any]] = []
+        self.lock = threading.Lock()
 
-    def pop_script(self) -> dict[str, Any]:
-        if self.scripts:
-            return self.scripts.pop(0)
+    def pop_script(self, request_text: str = "") -> dict[str, Any]:
+        with self.lock:
+            for index, script in enumerate(self.scripts):
+                match = script.get("match")
+                if match is not None and match in request_text:
+                    return self.scripts.pop(index)
+            for index, script in enumerate(self.scripts):
+                if script.get("match") is None:
+                    return self.scripts.pop(index)
         return {"content": "ok"}
+
+
+def _request_text(body: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for message in body.get("messages") or []:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict):
+                    text = block.get("text") or block.get("content")
+                    if isinstance(text, str):
+                        parts.append(text)
+    return "\n".join(parts)
 
 
 class MockLLM:
@@ -155,7 +179,7 @@ class MockLLM:
                 self.wfile.flush()
 
             def _handle_chat(self, body: dict[str, Any]) -> None:
-                script = state.pop_script()
+                script = state.pop_script(_request_text(body))
                 if script.get("fail") or script.get("status") or script.get("status") == 0:
                     self._fail_response(script, anthropic=False)
                     return
@@ -241,7 +265,7 @@ class MockLLM:
                 self.wfile.flush()
 
             def _handle_anthropic(self, body: dict[str, Any]) -> None:
-                script = state.pop_script()
+                script = state.pop_script(_request_text(body))
                 if script.get("fail") or script.get("status"):
                     self._fail_response(script, anthropic=True)
                     return

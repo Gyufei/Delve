@@ -16,6 +16,7 @@ HELP = """命令：
   /sessions                  列出保存的会话
   /resume <id>               恢复一个保存的会话
   /research <问题>           执行一次研究，查资料并检查引用
+  /verify                    核查上一个回答的引用是不是出自来源
   /sources                   列出这次会话里搜到、读过的网页和文档
   /plan                      查看当前的研究计划
   /mcp                       列出 MCP 服务器和它们的工具
@@ -45,6 +46,7 @@ class CommandHandler:
         resume_session: Callable[[str, Model], Session] | None = None,
         current_session_id: Callable[[], str] | None = None,
         research: Callable[[str], None] | None = None,
+        verify: Callable[[], None] | None = None,
     ) -> None:
         self.session = session
         self.sources = sources
@@ -60,6 +62,7 @@ class CommandHandler:
         self._resume_session = resume_session
         self._current_session_id = current_session_id
         self._research = research
+        self._verify = verify
 
     def handle(self, text: str) -> str | None:
         write = self._write
@@ -142,6 +145,12 @@ class CommandHandler:
                 write("研究功能没有配置\n")
                 return None
             self._research(question)
+            return None
+        if command == "/verify":
+            if self._verify is None:
+                write("核查功能没有配置\n")
+            else:
+                self._verify()
             return None
         if command == "/mcp":
             if self.mcp is None or not self.mcp.servers:

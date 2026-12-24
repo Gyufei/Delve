@@ -18,3 +18,27 @@ from .references import (
     used_research_tools,
 )
 from .sources import Source, SourceRegistry, create_source_registry
+from .verify import (
+    JUDGE_PROMPT,
+    MARKS,
+    REVISE_PROMPT,
+    VERDICTS,
+    Claim,
+    ClaimCheck,
+    JudgeResult,
+    ParsedVerdict,
+    ReviseResult,
+    VerificationReport,
+    VerifyConfig,
+    contains_number,
+    describe_problems,
+    extract_claims,
+    format_excerpts,
+    format_verification,
+    judge_claim,
+    missing_numbers,
+    numbers_in,
+    parse_verdict,
+    revise_until_supported,
+    verify_citations,
+)

@@ -84,6 +84,26 @@ def test_grep_docs_and_read_doc(docs_dir, mock_llm):
     assert "search_docs" in run("read_doc", {"path": "nope.md"}).content
 
 
+def test_docs_register_source_content(docs_dir, mock_llm):
+    retriever = build_retriever(docs_dir)
+    sources = create_source_registry()
+    run = runner(
+        create_docs_tools(
+            DocsToolsOptions(root=docs_dir, retriever=retriever, sources=sources)
+        )
+    )
+    run("search_docs", {"query": "TIDE_E2077", "mode": "keyword", "k": 1})
+    searched = next(
+        item for item in sources.list() if item.url == "doc:ops/errors.md"
+    )
+    assert searched.content and "TIDE_E2077" in searched.content
+    run("read_doc", {"path": "guide/config.md"})
+    read = next(
+        item for item in sources.list() if item.url == "doc:guide/config.md"
+    )
+    assert read.content and "handshake.retries" in read.content
+
+
 def test_agent_can_search_then_grep_docs(docs_dir, mock_llm):
     retriever = build_retriever(docs_dir)
     tools = create_docs_tools(DocsToolsOptions(root=docs_dir, retriever=retriever))

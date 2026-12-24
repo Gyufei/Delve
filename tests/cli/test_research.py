@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -134,6 +135,13 @@ def test_research_searches_web_and_docs_and_cites(
     )
 
 
+def supported(quote: str) -> str:
+    return json.dumps(
+        {"verdict": "supported", "quote": quote, "reason": "原文写了"},
+        ensure_ascii=False,
+    )
+
+
 def test_research_reports_bad_citations(tmp_path, mock_llm, web_fixture, docs_dir):
     setup = build_setup(tmp_path, web_fixture, docs_dir)
     mock_llm.reply(
@@ -149,3 +157,67 @@ def test_research_reports_bad_citations(tmp_path, mock_llm, web_fixture, docs_di
     assert outcome.report.ok is False
     assert "[8] 不是查到过的来源" in outcome.report.problems
     assert any("7443" in problem for problem in outcome.report.problems)
+
+
+def test_research_verify_revises_and_appends_references(
+    tmp_path, mock_llm, web_fixture, docs_dir
+):
+    setup = build_setup(tmp_path, web_fixture, docs_dir)
+    mock_llm.reply(
+        tool_calls=[
+            {
+                "name": "web_search",
+                "arguments": {"query": "潮汐协议 3.0 性能"},
+            }
+        ]
+    ).reply(content="3.0 的平均延迟是 15 毫秒 [1]。").reply(
+        content="3.0 的平均延迟是 18 毫秒 [1]。"
+    ).reply(content=supported("3.0 的平均延迟是 18 毫秒"))
+    result = research(
+        "3.0 快了多少？",
+        model=create_model("openai"),
+        tools=setup.tools,
+        sources=setup.sources,
+        memory=setup.memory,
+        now=lambda: NOW,
+        verify={},
+    )
+    assert result.result.answer == "3.0 的平均延迟是 15 毫秒 [1]。"
+    assert result.answer == "3.0 的平均延迟是 18 毫秒 [1]。"
+    assert result.verification is not None
+    assert result.verification.stopped == "verified"
+    assert result.text == (
+        "3.0 的平均延迟是 18 毫秒 [1]。\n\n来源：\n"
+        f"[1] 潮汐协议 3.0 性能测试报告 {web_fixture.base}/benchmark.html"
+    )
+
+
+def test_research_skips_verify_without_sources_or_option(
+    tmp_path, mock_llm, web_fixture, docs_dir
+):
+    setup = build_setup(tmp_path, web_fixture, docs_dir)
+    mock_llm.reply(content="你好！")
+    greeting = research(
+        "你好",
+        model=create_model("openai"),
+        tools=setup.tools,
+        sources=setup.sources,
+        memory=setup.memory,
+        now=lambda: NOW,
+        verify={},
+    )
+    assert greeting.verification is None
+
+    mock_llm.reply(
+        tool_calls=[{"name": "web_search", "arguments": {"query": "潮汐"}}]
+    ).reply(content="发布了 [1]。")
+    outcome = research(
+        "潮汐",
+        model=create_model("openai"),
+        tools=setup.tools,
+        sources=setup.sources,
+        memory=setup.memory,
+        now=lambda: NOW,
+    )
+    assert outcome.verification is None
+    assert len(mock_llm.requests) == 3

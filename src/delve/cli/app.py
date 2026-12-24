@@ -35,6 +35,8 @@ from ..integrations.web import (
     create_source_registry,
     format_references,
     format_source_line,
+    format_verification,
+    verify_citations,
 )
 from ..llm.providers import Provider, create_model, provider_from_env
 from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
@@ -131,6 +133,7 @@ def run_cli(
     session_store = create_session_store(sessions_path)
     cost = 0.0
     priced_all = True
+    last_answer = ""
 
     def ask(prompt: str) -> str | None:
         write(prompt)
@@ -250,6 +253,7 @@ def run_cli(
         resume_session=restore_session,
         current_session_id=lambda: session_id,
         research=lambda question: run_research(question),
+        verify=lambda: run_verify(),
     )
 
     def count_cost(usage: Usage) -> None:
@@ -275,6 +279,7 @@ def run_cli(
         return format_tool_call(call, tool_result)
 
     def run_turn(text: str) -> None:
+        nonlocal last_answer
         print_piece = create_printer(write)
         current_session = handler.session
 
@@ -298,6 +303,7 @@ def run_cli(
                     on_compact=lambda info: write(f"{describe_compact(info)}\n\n"),
                 ),
             )
+            last_answer = result.answer
             references = format_references(result.answer, sources)
             if references.cited:
                 lines = "\n".join(
@@ -321,6 +327,7 @@ def run_cli(
             write(f"\n（出错了：{error}{suffix}）\n")
 
     def run_research(question: str) -> None:
+        nonlocal last_answer
         print_piece = create_printer(write)
         streamed = False
 
@@ -344,8 +351,9 @@ def run_cli(
                 ),
                 confirm=confirm,
             )
-            if not streamed and outcome.result.answer:
-                print_piece("text", outcome.result.answer)
+            if not streamed and outcome.answer:
+                print_piece("text", outcome.answer)
+            last_answer = outcome.answer
             if outcome.report.cited:
                 lines = "\n".join(
                     format_source_line(source)
@@ -368,6 +376,20 @@ def run_cli(
             hint = ERROR_HINTS.get(classify_error(error).kind)
             suffix = f"。{hint}" if hint else ""
             write(f"\n（出错了：{error}{suffix}）\n")
+
+    def run_verify() -> None:
+        if not last_answer:
+            write("还没有可以核查的回答\n")
+            return
+        write("核查中……\n")
+        try:
+            report = verify_citations(
+                last_answer, sources, model=handler.session.model
+            )
+            count_cost(report.usage)
+            write(f"{format_verification(report)}\n")
+        except Exception as error:
+            write(f"核查失败：{error}\n")
 
     search_info = (
         f"搜索 {resolved_search.name}"
