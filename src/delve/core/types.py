@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Generic, Literal, Protocol, TypeVar
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 
@@ -57,11 +57,8 @@ Message = SystemMessage | UserMessage | AssistantMessage | ToolMessage
 
 Outcome = Literal["ok", "error", "blocked", "cancelled"]
 
-T = TypeVar("T")
-
-
 @dataclass
-class OperationResult(Generic[T]):
+class OperationResult[T]:
     outcome: Outcome = "ok"
     value: T | None = None
     code: str | None = None

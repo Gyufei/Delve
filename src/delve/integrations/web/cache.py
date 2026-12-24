@@ -2,12 +2,10 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any, Generic, TypeVar
-
-T = TypeVar("T")
+from typing import Any
 
 
-class Cache(Generic[T]):
+class Cache[T]:
     def __init__(
         self,
         *,

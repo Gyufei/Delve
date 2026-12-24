@@ -2,14 +2,11 @@ import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Generic, Literal, TypeVar
-
-T = TypeVar("T")
-R = TypeVar("R")
+from typing import Literal
 
 
 @dataclass(frozen=True)
-class Fulfilled(Generic[R]):
+class Fulfilled[R]:
     value: R
     status: Literal["fulfilled"] = field(default="fulfilled", init=False)
 
@@ -20,7 +17,7 @@ class Rejected:
     status: Literal["rejected"] = field(default="rejected", init=False)
 
 
-def map_limit(
+def map_limit[T, R](
     items: Sequence[T],
     limit: int,
     fn: Callable[[T, int], R],
@@ -50,6 +47,6 @@ def map_limit(
         return [future.result() for future in futures]
 
 
-def fulfilled(results: Sequence[Fulfilled[R] | Rejected]) -> list[R]:
+def fulfilled[R](results: Sequence[Fulfilled[R] | Rejected]) -> list[R]:
     """只保留成功的结果，顺序与输入一致"""
     return [result.value for result in results if isinstance(result, Fulfilled)]

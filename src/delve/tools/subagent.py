@@ -20,6 +20,10 @@ SUBAGENT_EXCLUDED = frozenset(
         "forget",
         "update_plan",
         "delegate_research",
+        "browser_open",
+        "browser_click",
+        "browser_type",
+        "browser_read",
     }
 )
 

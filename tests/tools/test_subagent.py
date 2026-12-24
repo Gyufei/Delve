@@ -218,6 +218,10 @@ def test_subagent_tools_exclude_side_effects_and_delegate():
         "forget",
         "update_plan",
         "delegate_research",
+        "browser_open",
+        "browser_click",
+        "browser_type",
+        "browser_read",
     ]
     tools = [
         define_tool(

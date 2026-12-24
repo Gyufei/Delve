@@ -28,6 +28,7 @@ from ..core.session_store import (
 from ..core.tool import ApprovalRequest, Tool, offload_large_results
 from ..core.types import Model
 from ..core.usage import Usage, calc_cost, format_usage
+from ..integrations.browser import BrowserBackend, create_chrome_browser
 from ..integrations.mcp import McpHost, connect_mcp_servers, load_mcp_config
 from ..integrations.search import SearchProvider, search_provider_from_env
 from ..integrations.web import (
@@ -41,11 +42,13 @@ from ..integrations.web import (
 from ..llm.providers import Provider, create_model, provider_from_env
 from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
 from ..tools import create_tools
+from ..tools.browser import BrowserToolsOptions, create_browser_tools
 from ..tools.memory import create_memory_tools
 from ..tools.plan import create_plan_board, create_plan_tool, format_plan
 from ..tools.subagent import SubagentEvent
 from .commands import CommandHandler
 from .config import (
+    chrome_debug_url_from_env,
     context_window_from_env,
     docs_dir_from_env,
     mcp_config_from_env,
@@ -103,6 +106,7 @@ def run_cli(
     memory_dir: str | Path | None = None,
     sessions_dir: str | Path | None = None,
     resume: str | None = None,
+    browser: BrowserBackend | None = None,
 ) -> Session:
     def write(text: str) -> None:
         output_stream.write(text)
@@ -154,12 +158,20 @@ def run_cli(
 
     window = context_window if context_window is not None else context_window_from_env()
     plan = create_plan_board()
+    browser_tools = (
+        create_browser_tools(
+            BrowserToolsOptions(open=browser.open, sources=sources)
+        )
+        if browser is not None
+        else None
+    )
     # 太长的工具结果写进工作目录的 .context/results/，上下文里只放开头和文件的位置
     tools = offload_large_results(
         unique_tools(
             [
                 *create_tools(workspace, search=resolved_search, sources=sources),
                 *docs_tools,
+                *(browser_tools.tools if browser_tools is not None else []),
                 *create_memory_tools(memory_store),
                 create_plan_tool(plan),
                 *(mcp.tools if mcp is not None else []),
@@ -430,8 +442,9 @@ def run_cli(
         else "没有配置搜索（见 .env.example 的 SEARCH_PROVIDER）"
     )
     docs_info = f" · 文档 {docs_dir}" if docs_dir is not None else ""
+    browser_info = " · 浏览器 本机 Chrome" if browser is not None else ""
     write(
-        f"delve · {handler.session.model.name} · {search_info}{docs_info} · 工作目录 {workspace}\n"
+        f"delve · {handler.session.model.name} · {search_info}{docs_info}{browser_info} · 工作目录 {workspace}\n"
         "输入 /help 查看命令\n"
     )
     if mcp is not None and mcp.servers:
@@ -445,34 +458,41 @@ def run_cli(
             handler.session = restore_session(resume, handler.session.model)
         except Exception as error:
             write(f"恢复失败：{error}。开始新的对话\n")
-    while True:
-        try:
-            line = ask("\n你 > ")
-        except KeyboardInterrupt:
-            break
-        if line is None:
-            break
-        text = line.strip()
-        if not text:
-            continue
-        if text.startswith("/"):
-            action = handler.handle(text)
-            if action == "exit":
+    try:
+        while True:
+            try:
+                line = ask("\n你 > ")
+            except KeyboardInterrupt:
                 break
-            if action == "compact":
-                try:
-                    info = handler.session.compact(force=True)
-                    write(
-                        f"{describe_compact(info)}\n"
-                        if info is not None
-                        else "对话还很短，不用压缩\n"
-                    )
-                except KeyboardInterrupt:
-                    write("\n（已中断）\n")
-                except Exception as error:
-                    write(f"压缩失败：{error}\n")
-            continue
-        run_turn(text)
+            if line is None:
+                break
+            text = line.strip()
+            if not text:
+                continue
+            if text.startswith("/"):
+                action = handler.handle(text)
+                if action == "exit":
+                    break
+                if action == "compact":
+                    try:
+                        info = handler.session.compact(force=True)
+                        write(
+                            f"{describe_compact(info)}\n"
+                            if info is not None
+                            else "对话还很短，不用压缩\n"
+                        )
+                    except KeyboardInterrupt:
+                        write("\n（已中断）\n")
+                    except Exception as error:
+                        write(f"压缩失败：{error}\n")
+                continue
+            run_turn(text)
+    finally:
+        if browser_tools is not None:
+            try:
+                browser_tools.close()
+            except Exception:
+                pass
     write(f"\n再见！{totals()}\n")
     return handler.session
 
@@ -494,14 +514,19 @@ def main() -> None:
     config = load_mcp_config(mcp_config_from_env())
     connection = connect_mcp_servers(config) if config is not None else None
     mcp = connection.value if connection is not None else None
+    chrome_url = chrome_debug_url_from_env()
+    browser = create_chrome_browser(chrome_url) if chrome_url else None
     try:
         run_cli(
             sys.stdin,
             sys.stdout,
             str(workspace),
             mcp=mcp,
+            browser=browser,
             resume=_resume_from_args(sys.argv[1:]),
         )
     finally:
+        if browser is not None:
+            browser.close()
         if mcp is not None:
             mcp.close()

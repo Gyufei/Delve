@@ -12,6 +12,10 @@ RESEARCH_TOOLS = frozenset(
         "grep_docs",
         "read_doc",
         "delegate_research",
+        "browser_open",
+        "browser_click",
+        "browser_type",
+        "browser_read",
     }
 )
 CODE_BLOCK_PATTERN = re.compile(r"```[\s\S]*?```")

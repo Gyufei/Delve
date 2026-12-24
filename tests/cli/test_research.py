@@ -16,15 +16,18 @@ from delve.rag.hybrid import create_retriever
 from delve.rag.indexer import index_directory
 from delve.rag.vector_store import create_vector_store
 from delve.tools import create_tools
+from delve.tools.browser import BrowserToolsOptions, create_browser_tools
 from delve.tools.calculator import calculator
 from delve.tools.docs import DocsToolsOptions, create_docs_tools
 from delve.tools.files import create_file_tools
 from delve.tools.http import http_request
 from delve.tools.memory import create_memory_tools
 from delve.tools.web import create_web_tools
+from tests.helpers.fake_browser import FakeBrowser, spa_states
 from tests.helpers.web_fixture import API_KEY
 
 NOW = datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc)
+URL = "https://community.tide.example/qa"
 
 
 def build_setup(tmp_path, web_fixture, docs_dir):
@@ -145,6 +148,45 @@ def supported(quote: str) -> str:
         {"verdict": "supported", "quote": quote, "reason": "原文写了"},
         ensure_ascii=False,
     )
+
+
+def test_research_uses_browser_tools_and_checks_citations(
+    tmp_path, mock_llm, web_fixture, docs_dir
+):
+    setup = build_setup(tmp_path, web_fixture, docs_dir)
+    browser = FakeBrowser(spa_states(URL))
+    browser_tools = create_browser_tools(
+        BrowserToolsOptions(open=browser.open, sources=setup.sources)
+    )
+    tools = unique_tools([*setup.tools, *browser_tools.tools])
+    mock_llm.reply(
+        tool_calls=[{"name": "browser_open", "arguments": {"url": URL}}]
+    ).reply(
+        tool_calls=[{"name": "browser_click", "arguments": {"ref": "e3"}}]
+    ).reply(content="默认最大连接数是多少？答：10000 [1]。")
+    outcome = research(
+        "默认最大连接数是多少？",
+        model=create_model("openai"),
+        tools=tools,
+        sources=setup.sources,
+        memory=setup.memory,
+        now=lambda: NOW,
+    )
+    names = [
+        tool["function"]["name"] for tool in mock_llm.requests[0]["tools"]
+    ]
+    for expected in [
+        "browser_open",
+        "browser_click",
+        "browser_type",
+        "browser_read",
+    ]:
+        assert expected in names
+    assert outcome.researched is True
+    assert outcome.report.problems == []
+    assert f"[1] 潮汐社区问答 {URL}" in outcome.text
+    browser_tools.close()
+    assert browser.log[-1] == "close"
 
 
 def test_research_reports_bad_citations(tmp_path, mock_llm, web_fixture, docs_dir):

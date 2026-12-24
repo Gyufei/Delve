@@ -50,8 +50,26 @@ BENCHMARK = """<html><head><title>潮汐协议 3.0 性能测试报告</title></h
 <p>单机吞吐量：3.0 是 2.x 的 1.8 倍。主要原因是握手从 3 次减少到 1 次。</p>
 </article></body></html>"""
 
+SPA = """<!doctype html><html><head><title>潮汐社区问答</title></head><body><div id="app">加载中……</div>
+<script>
+setTimeout(() => {
+  const app = document.getElementById('app');
+  app.innerHTML = '<h1>潮汐社区问答</h1><input type="search" id="q" placeholder="搜索问题"><input type="password" placeholder="密码">' +
+    '<button id="more">加载更多</button><ul id="list"><li>问：3.0 支持 IPv6 吗？答：从 3.0.2 开始支持。</li></ul>';
+  document.getElementById('more').onclick = () => {
+    document.getElementById('list').insertAdjacentHTML('beforeend', '<li>问：默认最大连接数是多少？答：10000，可以用 limits.max_connections 调整。</li>');
+    document.getElementById('more').disabled = true;
+  };
+  document.getElementById('q').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') document.getElementById('list').innerHTML = '<li>搜索「' + e.target.value + '」：找到 1 条</li>';
+  });
+  fetch('http://localhost:' + location.port + '/notes.txt').catch(() => {});
+}, 50);
+</script></body></html>"""
+
 PAGES: dict[str, dict[str, Any]] = {
     "/article.html": {"type": "text/html; charset=utf-8", "body": ARTICLE.encode("utf-8")},
+    "/spa.html": {"type": "text/html; charset=utf-8", "body": SPA.encode("utf-8")},
     "/benchmark.html": {"type": "text/html; charset=utf-8", "body": BENCHMARK.encode("utf-8")},
     "/long.html": {"type": "text/html", "body": LONG_HTML.encode("utf-8")},
     "/gbk.html": {"type": "text/html", "body": GBK},

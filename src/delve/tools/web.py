@@ -108,7 +108,8 @@ def create_web_tools(
         if not fetched.markdown:
             return (
                 f"来源 [{source.id}]：{fetched.title or fetched.url}\n"
-                "这个网页没有能读出来的正文，可能要运行脚本才能显示。可以换一个网址"
+                "这个网页没有能读出来的正文，可能要运行脚本才能显示。"
+                "有 browser_open 的话可以在浏览器里打开，或者换一个网址"
             )
         page = paginate(fetched.markdown, input.page, page_size)
         header = (

@@ -5,9 +5,11 @@ import shutil
 from datetime import datetime, timezone
 from delve.cli.app import run_cli
 from delve.integrations.search import create_tavily_search
+from tests.helpers.fake_browser import FakeBrowser, spa_states
 from tests.helpers.web_fixture import API_KEY
 
 NOW = datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc)
+URL = "https://community.tide.example/qa"
 
 
 def run_cli_text(lines, workspace, *, search=None, **kwargs):
@@ -457,6 +459,26 @@ def test_verify_command_checks_last_answer(workspace, mock_llm, web_fixture):
         "✓ 潮汐协议 3.0 于 2026 年 3 月发布 [1]。\n"
         "核查了 1 句，1 句有来源支撑" in text
     )
+
+
+def test_browser_tools_are_wired_and_closed(workspace, mock_llm):
+    browser = FakeBrowser(spa_states(URL))
+    mock_llm.reply(
+        tool_calls=[{"name": "browser_open", "arguments": {"url": URL}}]
+    ).reply(content="默认最大连接数是多少？答：10000 [1]。")
+    text, _ = run_cli_text(
+        ["默认最大连接数是多少？", "/exit"], workspace, browser=browser
+    )
+    assert "浏览器 本机 Chrome" in text
+    assert "✓ browser_open" in text
+    tool_messages = [
+        message.get("content", "")
+        for message in mock_llm.requests[-1]["messages"]
+        if message["role"] == "tool"
+    ]
+    assert any("加载更多" in content for content in tool_messages)
+    assert f"来源：\n[1] 潮汐社区问答 {URL}" in text
+    assert browser.log == [f"goto {URL}", "close"]
 
 
 def test_verify_command_without_answer(workspace, mock_llm):
