@@ -1,3 +1,5 @@
+import threading
+
 from delve.core.tool import ToolContext, run_tool_call
 from delve.integrations.search import create_tavily_search
 from delve.integrations.web.cache import create_cache
@@ -27,6 +29,25 @@ def test_cache_expiry_and_lru():
     assert lru.get("b") is None
     assert lru.get("a") == 1
     assert lru.get("c") == 3
+
+
+def test_cache_is_thread_safe():
+    cache = create_cache(ttl_ms=1000, max_entries=20, now=lambda: 0)
+
+    def work(index: int) -> None:
+        for step in range(200):
+            key = f"{index}-{step % 10}"
+            cache.set(key, step)
+            cache.get(key)
+
+    threads = [
+        threading.Thread(target=work, args=(index,)) for index in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert cache.size <= 20
 
 
 def test_fetch_page_redirect_gbk_plain_and_errors(web_fixture):

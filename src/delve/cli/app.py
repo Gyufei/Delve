@@ -43,6 +43,7 @@ from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
 from ..tools import create_tools
 from ..tools.memory import create_memory_tools
 from ..tools.plan import create_plan_board, create_plan_tool, format_plan
+from ..tools.subagent import SubagentEvent
 from .commands import CommandHandler
 from .config import (
     context_window_from_env,
@@ -326,15 +327,39 @@ def run_cli(
             suffix = f"。{hint}" if hint else ""
             write(f"\n（出错了：{error}{suffix}）\n")
 
-    def run_research(question: str) -> None:
+    def run_research(text: str) -> None:
         nonlocal last_answer
+        use_subagents = False
+        question = text.strip()
+        if question.startswith("--subagents"):
+            rest = question[len("--subagents"):]
+            if not rest or rest[0].isspace():
+                use_subagents = True
+                question = rest.strip()
+        if not question:
+            write("用法：/research [--subagents] <问题>\n")
+            return
         print_piece = create_printer(write)
         streamed = False
+        subagent_lock = threading.Lock()
 
         def on_text(piece: str) -> None:
             nonlocal streamed
             streamed = True
             print_piece("text", piece)
+
+        def on_subagent(event: SubagentEvent) -> None:
+            if event.type == "start":
+                line = f"↳ 子 Agent {event.index + 1}：{event.task.question}"
+            elif event.result is not None:
+                line = (
+                    f"↳ 子 Agent {event.index + 1} 完成"
+                    f"（{event.result.steps} 步，{event.result.tool_calls} 次工具调用）"
+                )
+            else:
+                line = f"↳ 子 Agent {event.index + 1} 完成"
+            with subagent_lock:
+                write(f"{line}\n")
 
         try:
             outcome = research(
@@ -350,6 +375,8 @@ def run_cli(
                     "tool", format_display_tool_call(call, tool_result)
                 ),
                 confirm=confirm,
+                subagents=use_subagents,
+                on_subagent=on_subagent if use_subagents else None,
             )
             if not streamed and outcome.answer:
                 print_piece("text", outcome.answer)
@@ -366,10 +393,16 @@ def run_cli(
                 )
             if outcome.result.outcome != "ok":
                 write(f"\n\n（{describe_status(outcome.result)}）")
-            write(
-                f"\n\n本次研究："
-                f"{format_usage(outcome.result.usage, price_of(handler.provider))}\n"
-            )
+            price = price_of(handler.provider)
+            if outcome.subagents:
+                write(
+                    "\n\n本次研究：\n"
+                    f"主 Agent：{format_usage(outcome.usage.main, price)}\n"
+                    f"子 Agent：{format_usage(outcome.usage.subagents, price)}\n"
+                    f"合计：{format_usage(outcome.usage.total, price)}\n"
+                )
+            else:
+                write(f"\n\n本次研究：{format_usage(outcome.usage.main, price)}\n")
         except KeyboardInterrupt:
             write("\n（已中断，这次研究不会记进对话历史）\n")
         except Exception as error:

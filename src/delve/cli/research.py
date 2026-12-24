@@ -1,13 +1,14 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from ..core.agent import Agent, AgentResult
 from ..core.context import format_question
 from ..core.memory import MemoryStore, memory_section
-from ..core.prompts import RESEARCH_PROMPT, date_section
+from ..core.prompts import ORCHESTRATOR_PROMPT, RESEARCH_PROMPT, date_section
 from ..core.tool import ApprovalRequest, Tool, ToolResult
 from ..core.types import Model, ToolCall
+from ..core.usage import Usage, add_usage, empty_usage
 from ..integrations.web import (
     CitationReport,
     ReviseResult,
@@ -18,6 +19,23 @@ from ..integrations.web import (
     revise_until_supported,
     used_research_tools,
 )
+from ..tools.subagent import (
+    DelegateOptions,
+    DelegateTool,
+    SubagentConfig,
+    SubagentEvent,
+    SubagentResult,
+    create_delegate_tool,
+    subagent_tools,
+    subagent_usage,
+)
+
+
+@dataclass
+class ResearchUsage:
+    main: Usage
+    subagents: Usage
+    total: Usage
 
 
 @dataclass
@@ -27,7 +45,9 @@ class ResearchResult:
     text: str
     report: CitationReport
     researched: bool
+    usage: ResearchUsage
     verification: ReviseResult | None = None
+    subagents: list[SubagentResult] = field(default_factory=list)
 
 
 def _verify_config(
@@ -47,6 +67,29 @@ def _verify_config(
             data["max_chars"] = data.pop("maxChars")
         return VerifyConfig(**data)
     raise TypeError("verify 要是 bool、VerifyConfig 或字典")
+
+
+def _subagent_config(
+    subagents: bool | SubagentConfig | dict[str, object] | None,
+) -> SubagentConfig | None:
+    if subagents is None or subagents is False:
+        return None
+    if subagents is True:
+        return SubagentConfig()
+    if isinstance(subagents, SubagentConfig):
+        return subagents
+    if isinstance(subagents, dict):
+        data = dict(subagents)
+        aliases = {
+            "maxSteps": "max_steps",
+            "maxChars": "max_chars",
+            "maxTasks": "max_tasks",
+        }
+        for alias, name in aliases.items():
+            if alias in data and name not in data:
+                data[name] = data.pop(alias)
+        return SubagentConfig(**data)
+    raise TypeError("subagents 要是 bool、SubagentConfig 或字典")
 
 
 def unique_tools(tools: list[Tool]) -> list[Tool]:
@@ -74,9 +117,29 @@ def research(
     confirm: Callable[[ApprovalRequest], bool] | None = None,
     max_steps: int = 15,
     verify: bool | VerifyConfig | dict[str, object] | None = None,
+    subagents: bool | SubagentConfig | dict[str, object] | None = None,
+    on_subagent: Callable[[SubagentEvent], None] | None = None,
 ) -> ResearchResult:
     clock = now or (lambda: datetime.now().astimezone())
     verify_config = _verify_config(verify)
+    subagent_config = _subagent_config(subagents)
+    active_tools = list(tools)
+    system_prompt = RESEARCH_PROMPT
+    delegate: DelegateTool | None = None
+    if subagent_config is not None:
+        delegate = create_delegate_tool(
+            DelegateOptions(
+                model=subagent_config.model or model,
+                tools=subagent_tools(active_tools),
+                max_steps=subagent_config.max_steps,
+                max_chars=subagent_config.max_chars,
+                concurrency=subagent_config.concurrency,
+                max_tasks=subagent_config.max_tasks,
+                on_subagent=on_subagent,
+            )
+        )
+        active_tools.append(delegate.tool)
+        system_prompt = ORCHESTRATOR_PROMPT
     dynamic = [date_section(clock())]
     if memory is not None:
         remembered = memory_section(memory)
@@ -84,8 +147,8 @@ def research(
             dynamic.append(remembered)
     result = Agent(
         model,
-        tools,
-        system_prompt=RESEARCH_PROMPT,
+        active_tools,
+        system_prompt=system_prompt,
         max_steps=max_steps,
         on_text=on_text,
         on_reasoning=on_reasoning,
@@ -109,11 +172,23 @@ def research(
     )
     answer = verification.answer if verification is not None else result.answer
     report = check_citations(answer, sources, researched=researched)
+    delegated = list(delegate.results) if delegate is not None else []
+    main_usage = add_usage(
+        result.usage,
+        verification.usage if verification is not None else empty_usage(),
+    )
+    subagents_usage = subagent_usage(delegated)
     return ResearchResult(
         result=result,
         answer=answer,
         text=append_references(answer, report.cited),
         report=report,
         researched=researched,
+        usage=ResearchUsage(
+            main=main_usage,
+            subagents=subagents_usage,
+            total=add_usage(main_usage, subagents_usage),
+        ),
         verification=verification,
+        subagents=delegated,
     )

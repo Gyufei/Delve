@@ -5,7 +5,14 @@ from ...core.types import AssistantMessage, Message
 from .sources import Source, SourceRegistry
 
 RESEARCH_TOOLS = frozenset(
-    {"web_search", "fetch_page", "search_docs", "grep_docs", "read_doc"}
+    {
+        "web_search",
+        "fetch_page",
+        "search_docs",
+        "grep_docs",
+        "read_doc",
+        "delegate_research",
+    }
 )
 CODE_BLOCK_PATTERN = re.compile(r"```[\s\S]*?```")
 LIST_MARKER_PATTERN = re.compile(r"^\s*(?:[-*]|\d+[.、)])\s+")

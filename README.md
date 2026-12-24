@@ -73,7 +73,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [ ] Workflow 与 Agent 的取舍对比
 - [ ] 链式、路由与并行：问题分类路由到便宜模型、并行子查询与并发上限
 - [ ] 自动规划执行与失败重规划：先规划后执行，失败后根据已有结果重新规划剩余步骤
-- [ ] 子 Agent：编排者-执行者、上下文隔离、并行子 Agent 与成本控制
+- [x] 子 Agent：`delegate_research` 把互不依赖的子问题同时交给子 Agent 调研（`concurrency` 并发上限、`max_tasks` 单次上限）；每个子 Agent 全新上下文、只交回截断后的精简结论；只给只读工具且不能再派子 Agent；单个子 Agent 未完成或出错不拖垮整批；主 Agent 与子 Agent 共用来源登记并分开统计用量
 - [ ] 多 Agent 协作：交接、共享状态、防循环与成本失控
 - [ ] 浏览器操作：Playwright 封装、无障碍树与截图感知
 - [ ] Skills 与渐进式披露：按需加载技能全文、`AGENTS.md`
@@ -153,7 +153,7 @@ uv run delve
 - `/memory`：列出记住的事
 - `/sessions`：列出保存的会话
 - `/resume <id>`：恢复一个保存的会话
-- `/research <问题>`：用研究助手流程独立执行一次研究，最多 15 步，不写入当前会话
+- `/research [--subagents] <问题>`：用研究助手流程独立执行一次研究，最多 15 步，不写入当前会话；加 `--subagents` 时派出子 Agent 并行调研
 - `/verify`：核查上一个回答里带引用的句子是否出自来源
 - `/sources`：列出本次会话里搜到、读过的网页和文档
 - `/plan`：查看当前的研究计划
@@ -173,6 +173,7 @@ uv run delve
 - **长上下文维护**：工具结果超过 4000 个字符时写入工作目录的 `.context/results/`，上下文只保留开头和文件位置；历史（含工具定义）超过上下文窗口的 60% 时先清理较早几轮的长工具输出，仍超过就用模型把更早的对话按固定结构压缩成摘要并保留最近两轮，也可以用 `/compact` 手动压缩。
 - **来源与引用**：联网搜索、读取网页和检索本地文档时，回答会用 `[编号]` 标明来源并附上引用列表；本地文档在来源列表和 `/sources` 中显示为 `本地文档 路径`。来源登记会保存读到的搜索摘要、网页正文与文档内容，供引用核查对照。
 - **引用核查**：`/verify` 逐句核查上一个回答中带引用的句子：先检查数字是否出现在所引用来源里，数字没问题再交给模型评审，并用代码复核评审给出的原文确实在来源中。结果按句输出 `✓`（有支撑）、`~`（部分支撑）、`✗`（没有支撑）、`?`（没法核查）及统计；评判异常只影响对应句子。
+- **子 Agent**：`/research --subagents` 让主 Agent 用 `delegate_research` 把互不依赖的子问题并行交给子 Agent；每个子 Agent 使用独立上下文和只读工具（去掉写文件、HTTP 请求、记忆写入、计划与 `delegate_research` 自身），只交回截断后的结论。运行中显示每个子 Agent 的开始与完成进度，结束时分别显示主 Agent、子 Agent 和合计用量；来源编号由主 Agent 和子 Agent 共用。
 - **计划**：问题要查三件以上时，Agent 会用 `update_plan` 列出计划并按步骤更新状态；每次更新显示整份计划，`/plan` 可随时查看当前计划，`/clear` 会清空计划。
 - **本地文档**：配置 `DOCS_DIR` 时，启动会增量同步 `<DOCS_DIR>/.rag/index.json` 并向 Agent 注册 `search_docs`、`grep_docs`、`read_doc` 三个工具；未配置时不会读取 embedding 配置。
 - **工具确认**：写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认，默认不同意。
@@ -239,6 +240,7 @@ uv run python -m evals.rag.eval <文档目录> <问答集.json> [k]
 - 检查引用格式：编号必须是登记过的来源、查过资料时至少有一个引用、带具体数字的句子要标明来源、引用要写在句子末尾、不能自己写来源列表。
 - 检查不通过时输出 `（引用检查：……）`，不影响本次研究完成。
 - `research(..., verify=True)` 或传入 `VerifyConfig` 可在查过资料且正常完成后执行核查与修改：先核查，发现问题就把问题句子与来源原文交回模型修改，再重新核查；没有问题时停止、轮数用完停止、修改后问题没有变少时停止并保留问题最少的一版。默认最多修改 2 轮，可用 `judge` 指定核查模型。
+- `research(..., subagents=True)` 或传入 `SubagentConfig` 会加上 `delegate_research` 工具并把 system prompt 换成编排者 prompt：主 Agent 拆分互不依赖的子问题，子 Agent 并行调研并只交回精简结论；`SubagentConfig` 可配置子 Agent 模型、并发数、单次任务数、步数与结论长度上限。返回结果分别给出主 Agent、子 Agent 与合计用量；未派出子 Agent 时合计等于主 Agent 用量。
 - 命令行的 `/verify` 核查上一个回答；`/research` 默认只做格式检查，不自动修改回答。
 
 ## 当前结构
@@ -249,7 +251,7 @@ delve/
 ├── .env.example              # 环境变量模板
 ├── src/delve/
 │   ├── __init__.py / __main__.py            # 入口，转发到 cli.main
-│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、记忆与会话目录、计划板、会话循环、自动保存与 --resume 恢复、/verify 核查处理与中断处理）、commands.py（/model /cost /memory /sessions /resume /research /verify /context /compact /sources /plan /mcp /clear 等命令）、research.py（一次性研究流程、工具去重与引用核查修改选项）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
+│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、记忆与会话目录、计划板、会话循环、自动保存与 --resume 恢复、/verify 核查处理与中断处理）、commands.py（/model /cost /memory /sessions /resume /research /verify /context /compact /sources /plan /mcp /clear 等命令）、research.py（一次性研究流程、工具去重、引用核查修改与子 Agent 编排选项）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
 │   ├── core/                 # Agent 核心（只依赖自身）
 │   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
 │   │   ├── session.py        # 多轮对话会话：历史延续与清空、累计用量、中途切换模型、历史自动压缩、从保存状态恢复
@@ -262,7 +264,7 @@ delve/
 │   │   ├── compact/          # 长上下文维护：prune.py（清理旧工具输出与历史 token 统计）、summary.py（摘要压缩）
 │   │   ├── types.py          # 消息、思考块、Model 接口、工具调用、ChatRequest / ChatResult / ChatOptions
 │   │   ├── usage.py          # token 用量解析、单价解析、费用计算与格式化
-│   │   ├── prompts.py        # 默认 system prompt、研究助手 system prompt、日期动态信息与计划、记忆规则
+│   │   ├── prompts.py        # 默认 system prompt、研究助手 system prompt、子 Agent 与编排者 system prompt、日期动态信息与计划、记忆规则
 │   │   ├── text.py           # 文本辅助：长文本分页（paginate）与截断（truncate）
 │   │   └── diagnostics.py    # 观测辅助：缓存命中率统计
 │   ├── llm/                  # 模型协议层：
@@ -272,7 +274,7 @@ delve/
 │   │   ├── retry.py          # 错误分类与重试包装：with_retry()、退避、Retry-After、单次调用超时
 │   │   ├── sse.py            # 手写 SSE 解析器
 │   │   └── errors.py         # ModelError / NetworkError 与响应到错误的转换
-│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、remember / forget / recall（memory.py）、update_plan 与计划校验/格式化（plan.py）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）
+│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、remember / forget / recall（memory.py）、update_plan 与计划校验/格式化（plan.py）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）、subagent（run_subagent、delegate_research 工具与工具白名单、用量汇总）
 │   ├── integrations/         # 外部接入：
 │   │   ├── mcp/              # 配置解析与环境变量展开（config.py）、工具转换与审批规则（tools.py）、官方 SDK 连接（client.py）、多服务器状态与容错（host.py）
 │   │   ├── web/              # 带过期时间的缓存（cache.py）、来源登记（sources.py，保存读到的内容）、抓取与内网地址检查（fetch.py）、引用整理、来源展示与引用格式检查（references.py）、引用核查与生成-核查-修改循环（verify.py）

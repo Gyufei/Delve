@@ -366,6 +366,69 @@ def test_research_without_research_tools_skips_citation_check(workspace, mock_ll
     assert "本次研究：" in text
 
 
+def test_research_subagents_command_reports_progress_and_usage(
+    workspace, mock_llm, web_fixture
+):
+    search = create_tavily_search(
+        API_KEY, base_url=f"{web_fixture.base}/tavily"
+    )
+    mock_llm.reply(
+        tool_calls=[
+            {
+                "name": "delegate_research",
+                "arguments": {
+                    "tasks": [
+                        {"question": "潮汐协议 3.0 的性能"},
+                        {"question": "潮汐云托管 价格"},
+                    ]
+                },
+            }
+        ],
+        usage={"prompt_tokens": 1000, "completion_tokens": 50},
+    ).reply(
+        tool_calls=[
+            {
+                "name": "web_search",
+                "arguments": {"query": "潮汐协议 3.0 性能"},
+            }
+        ],
+        match="子问题：潮汐协议 3.0",
+        usage={"prompt_tokens": 300, "completion_tokens": 10},
+    ).reply(
+        content="3.0 的平均延迟是 18 毫秒 [1]。",
+        match="子问题：潮汐协议 3.0",
+        usage={"prompt_tokens": 600, "completion_tokens": 10},
+    ).reply(
+        tool_calls=[
+            {
+                "name": "web_search",
+                "arguments": {"query": "潮汐云托管 价格"},
+            }
+        ],
+        match="子问题：潮汐云托管",
+        delay_ms=80,
+        usage={"prompt_tokens": 300, "completion_tokens": 10},
+    ).reply(
+        content="专业版每月 499 元 [3]。",
+        match="子问题：潮汐云托管",
+        usage={"prompt_tokens": 600, "completion_tokens": 10},
+    ).reply(
+        content="3.0 的平均延迟是 18 毫秒 [1]，专业版每月 499 元 [3]。",
+        usage={"prompt_tokens": 1500, "completion_tokens": 30},
+    )
+    text, _ = run_cli_text(
+        ["/research --subagents 潮汐协议 3.0 的性能和托管价格？", "/exit"],
+        workspace,
+        search=search,
+    )
+    assert "↳ 子 Agent 1：" in text
+    assert "↳ 子 Agent 2 完成" in text
+    assert "主 Agent：输入 2500 tokens" in text
+    assert "子 Agent：输入 1800 tokens" in text
+    assert "合计：输入 4300 tokens" in text
+    assert "499" in text
+
+
 def test_verify_command_checks_last_answer(workspace, mock_llm, web_fixture):
     search = create_tavily_search(
         API_KEY, base_url=f"{web_fixture.base}/tavily"

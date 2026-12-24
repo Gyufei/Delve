@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 
 from delve.core.tool import ToolContext, run_tool_call
@@ -61,6 +62,28 @@ def test_source_registry_stores_content_without_repeats():
     sources.add("https://a.example/x", "A", "正文第一段")
     assert sources.get(1).content == "摘要\n\n正文第一段"
     assert sources.add("https://b.example", "B").content is None
+
+
+def test_source_registry_add_is_thread_safe():
+    sources = create_source_registry()
+    barrier = threading.Barrier(8)
+
+    def add(index: int) -> None:
+        barrier.wait()
+        for _ in range(40):
+            sources.add(
+                "https://same.example/page", "同一页", f"正文 {index}"
+            )
+
+    threads = [
+        threading.Thread(target=add, args=(index,)) for index in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert [source.id for source in sources.list()] == [1]
+    assert "正文 0" in (sources.get(1).content or "")
 
 
 def test_web_tools_store_search_and_page_content(web_fixture):

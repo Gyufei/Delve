@@ -15,7 +15,7 @@ HELP = """命令：
   /memory                    列出记住的事
   /sessions                  列出保存的会话
   /resume <id>               恢复一个保存的会话
-  /research <问题>           执行一次研究，查资料并检查引用
+  /research [--subagents] <问题>  执行一次研究，查资料并检查引用；加 --subagents 派出子 Agent 并行调研
   /verify                    核查上一个回答的引用是不是出自来源
   /sources                   列出这次会话里搜到、读过的网页和文档
   /plan                      查看当前的研究计划
@@ -139,7 +139,7 @@ class CommandHandler:
                 text.split(None, 1)[1].strip() if len(parts) > 1 else ""
             )
             if not question:
-                write("用法：/research <问题>\n")
+                write("用法：/research [--subagents] <问题>\n")
                 return None
             if self._research is None:
                 write("研究功能没有配置\n")
