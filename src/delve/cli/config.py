@@ -41,11 +41,6 @@ def docs_dir_from_env() -> Path | None:
     return Path(raw).expanduser().resolve()
 
 
-def chrome_debug_url_from_env() -> str | None:
-    raw = os.environ.get("CHROME_DEBUG_URL", "").strip()
-    return raw or None
-
-
 def skills_dir_from_env() -> Path | None:
     raw = os.environ.get("SKILLS_DIR", "").strip()
     if not raw:

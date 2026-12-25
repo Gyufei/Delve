@@ -16,7 +16,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 | `python-dotenv` | 加载 `.env` | 框架自带的配置加载 |
 | `mcp` | MCP 官方 Python SDK：stdio / Streamable HTTP 传输、协议协商与消息收发 | 手写 MCP 传输与协议适配层 |
 | `jieba` | 中文分词，用于 BM25 关键词检索 | 自写的中文词典与分词逻辑 |
-| `playwright` | 连接本机 Chrome 的远程调试端口，驱动浏览器工具 | 自写 CDP 协议与浏览器控制层 |
+| `playwright` | 以 `channel="chrome"` 启动本机已安装的 Google Chrome，驱动浏览器工具（不下载浏览器） | 自写浏览器控制层 |
 
 其余全部自己写：
 
@@ -76,7 +76,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [ ] 自动规划执行与失败重规划：先规划后执行，失败后根据已有结果重新规划剩余步骤
 - [x] 子 Agent：`delegate_research` 把互不依赖的子问题同时交给子 Agent 调研（`concurrency` 并发上限、`max_tasks` 单次上限）；每个子 Agent 全新上下文、只交回截断后的精简结论；只给只读工具且不能再派子 Agent；单个子 Agent 未完成或出错不拖垮整批；主 Agent 与子 Agent 共用来源登记并分开统计用量
 - [ ] 多 Agent 协作：交接、共享状态、防循环与成本失控
-- [x] 浏览器操作：通过 Playwright 连接本机 Chrome 远程调试端口（不下载浏览器），快照提取带编号的可操作元素与正文、点击 / 输入 / 提交 / 分页读取、仅允许 http/https 与公网地址（可配域名白名单）、拦截页面跳转与页内请求、密码框拒绝输入、提交前确认、来源登记与引用检查；子 Agent 不提供浏览器工具
+- [x] 浏览器操作：通过 Playwright 以 `channel="chrome"` 启动本机已安装的 Chrome（不下载浏览器），快照提取带编号的可操作元素与正文、点击 / 输入 / 提交 / 分页读取、仅允许 http/https 与公网地址（可配域名白名单）、拦截页面跳转与页内请求、密码框拒绝输入、提交前确认、来源登记与引用检查；子 Agent 不提供浏览器工具
 - [x] Skills 与渐进式披露：按 Agent Skills 标准解析、校验并加载 skill（只读 frontmatter，`SKILLS_DIR` 优先于工作目录），把名字与描述目录放进 system prompt，用到时用 `load_skill` 读全文、用 `read_skill_file` 读附带文件并限制在 skill 目录内；工作目录的 `AGENTS.md` 放进 system prompt；工具太多时用 `search_tools` 按需检索，新工具追加在末尾不破坏提示缓存
 - [ ] 人在回路：工具风险分级、审批流程、可恢复执行状态、主动澄清
 - [ ] 综合研究流程：计划 → 并行调研 → 引用核查 → 结构化报告
@@ -127,7 +127,6 @@ cp .env.example .env
 - **联网搜索**：设置 `SEARCH_PROVIDER`（`tavily` / `bocha` / `brave`）和对应的 `*_API_KEY`。
 - **本地文档**：设置 `DOCS_DIR` 并配置 `EMBEDDING_MODEL`。
 - **Skills**：可选设置 `SKILLS_DIR` 指向 skill 目录，也可以把 skill 放在 `AGENT_WORKSPACE/.delve/skills/`；工作目录里的 `AGENTS.md` 会自动放进 system prompt。
-- **浏览器**：先用远程调试端口启动本机 Chrome，再把调试地址填入 `CHROME_DEBUG_URL`（例如 `http://127.0.0.1:9222`），不填就不启用浏览器工具。macOS 启动示例：`"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --remote-debugging-port=9222 --user-data-dir="$HOME/.delve-chrome"`（Chrome 136+ 需要单独的用户数据目录）。
 - **MCP**：把服务器配置写到 `mcp.json`，或用 `MCP_CONFIG` 指定配置文件路径：
   - 本地服务器：`{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`，可配 `env`、`cwd`。
   - 远程服务器：`{ "url": "https://...", "headers": {...} }`。
@@ -178,7 +177,7 @@ uv run delve
 - **来源与引用**：联网搜索、读取网页和检索本地文档时，回答会用 `[编号]` 标明来源并附上引用列表；本地文档在来源列表和 `/sources` 中显示为 `本地文档 路径`。来源登记会保存读到的搜索摘要、网页正文与文档内容，供引用核查对照。
 - **引用核查**：`/verify` 逐句核查上一个回答中带引用的句子：先检查数字是否出现在所引用来源里，数字没问题再交给模型评审，并用代码复核评审给出的原文确实在来源中。结果按句输出 `✓`（有支撑）、`~`（部分支撑）、`✗`（没有支撑）、`?`（没法核查）及统计；评判异常只影响对应句子。
 - **子 Agent**：`/research --subagents` 让主 Agent 用 `delegate_research` 把互不依赖的子问题并行交给子 Agent；每个子 Agent 使用独立上下文和只读工具（去掉写文件、HTTP 请求、浏览器操作、记忆写入、计划与 `delegate_research` 自身），只交回截断后的结论。运行中显示每个子 Agent 的开始与完成进度，结束时分别显示主 Agent、子 Agent 和合计用量；来源编号由主 Agent 和子 Agent 共用。
-- **浏览器**：配置 `CHROME_DEBUG_URL` 后注册 `browser_open`、`browser_click`、`browser_type`、`browser_read` 四个工具，按需连接本机 Chrome 并在独立上下文中打开标签页（禁止下载与 Service Worker）；打开页面时登记来源，正文按页返回并包裹为不可信内容；拒绝非 http/https、本机与内网地址，拦截页面跳转与页内请求，密码框拒绝输入，`browser_type` 提交表单前需要确认；退出时关闭标签页和浏览器连接。
+- **浏览器**：内置 `browser_open`、`browser_click`、`browser_type`、`browser_read` 四个工具，首次使用时无头启动本机已安装的 Google Chrome，并在独立上下文中打开标签页（禁止下载与 Service Worker）；打开页面时登记来源，正文按页返回并包裹为不可信内容；拒绝非 http/https、本机与内网地址，拦截页面跳转与页内请求，密码框拒绝输入，`browser_type` 提交表单前需要确认；退出时关闭标签页和浏览器连接。
 - **计划**：问题要查三件以上时，Agent 会用 `update_plan` 列出计划并按步骤更新状态；每次更新显示整份计划，`/plan` 可随时查看当前计划，`/clear` 会清空计划。
 - **Skills**：启动时从 `SKILLS_DIR` 和工作目录的 `.delve/skills/` 加载 skill，前面的目录优先；加载器只读 `SKILL.md` 开头的 frontmatter，按标准校验 `name` 与 `description`，不合格或重名的会跳过并提示原因。名字和描述组成的目录放进 system prompt，Agent 判断用得上时用 `load_skill` 读全文，再用 `read_skill_file` 读 `references/` 等附带文件（路径限制在 skill 目录内，长文件分页返回）。工作目录的 `AGENTS.md` 也会放进 system prompt（过长时截断）；`/skills` 列出当前可用的 skill。
 - **按需检索工具**：`create_tool_search()` 一开始只给模型核心工具和 `search_tools`，用关键词按相关程度搜索未加载的工具（名字匹配 2 分、描述匹配 1 分），新工具追加在工具列表末尾以保留提示缓存；Agent 每一步重新生成工具定义，搜到的工具下一步就能调用。
@@ -258,7 +257,7 @@ delve/
 ├── .env.example              # 环境变量模板
 ├── src/delve/
 │   ├── __init__.py / __main__.py            # 入口，转发到 cli.main
-│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、浏览器工具与退出关闭、技能与 AGENTS.md 加载、记忆与会话目录、计划板、会话循环、自动保存与 --resume 恢复、/verify 核查处理与中断处理）、commands.py（/model /cost /memory /sessions /resume /research /verify /context /compact /sources /plan /skills /mcp /clear 等命令）、research.py（一次性研究流程、工具去重、引用核查修改与子 Agent 编排选项）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取，含 CHROME_DEBUG_URL、SKILLS_DIR）
+│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、浏览器工具与退出关闭、技能与 AGENTS.md 加载、记忆与会话目录、计划板、会话循环、自动保存与 --resume 恢复、/verify 核查处理与中断处理）、commands.py（/model /cost /memory /sessions /resume /research /verify /context /compact /sources /plan /skills /mcp /clear 等命令）、research.py（一次性研究流程、工具去重、引用核查修改与子 Agent 编排选项）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
 │   ├── core/                 # Agent 核心（只依赖自身）
 │   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
 │   │   ├── session.py        # 多轮对话会话：历史延续与清空、累计用量、中途切换模型、历史自动压缩、从保存状态恢复
@@ -283,7 +282,7 @@ delve/
 │   │   └── errors.py         # ModelError / NetworkError 与响应到错误的转换
 │   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、browser（browser_open / browser_click / browser_type / browser_read）、remember / forget / recall（memory.py）、update_plan 与计划校验/格式化（plan.py）、skills（SKILL.md 解析与校验、目录加载、load_skill / read_skill_file、AGENTS.md 与 system prompt 组装）、tool_search（search_tools 与按需加载工具）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）、subagent（run_subagent、delegate_research 工具与工具白名单、用量汇总）
 │   ├── integrations/         # 外部接入：
-│   │   ├── browser/          # 浏览器接入：页面接口与快照类型（page.py）、网址与域名策略（policy.py）、连接本机 Chrome 远程调试端口与请求拦截（chrome.py）
+│   │   ├── browser/          # 浏览器接入：页面接口与快照类型（page.py）、网址与域名策略（policy.py）、启动本机 Chrome 与请求拦截（chrome.py）
 │   │   ├── mcp/              # 配置解析与环境变量展开（config.py）、工具转换与审批规则（tools.py）、官方 SDK 连接（client.py）、多服务器状态与容错（host.py）
 │   │   ├── web/              # 带过期时间的缓存（cache.py）、来源登记（sources.py，保存读到的内容）、抓取与内网地址检查（fetch.py）、引用整理、来源展示与引用格式检查（references.py）、引用核查与生成-核查-修改循环（verify.py）
 │   │   ├── search.py         # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择

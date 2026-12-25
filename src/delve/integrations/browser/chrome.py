@@ -57,7 +57,7 @@ SNAPSHOT_SCRIPT = r"""(() => {
 
 @dataclass
 class ChromeOptions:
-    cdp_url: str
+    headless: bool = True
     allow_private: bool = False
     allowed_hosts: Sequence[str] | None = None
     timeout_ms: int = 15_000
@@ -190,8 +190,8 @@ class ChromeBrowser:
         playwright = None
         try:
             playwright = sync_playwright().start()
-            browser = playwright.chromium.connect_over_cdp(
-                self.options.cdp_url
+            browser = playwright.chromium.launch(
+                channel="chrome", headless=self.options.headless
             )
         except Exception as error:
             if playwright is not None:
@@ -200,9 +200,8 @@ class ChromeBrowser:
                 except Exception:
                     pass
             raise RuntimeError(
-                f"连不上本机 Chrome（{self.options.cdp_url}）：{error}。"
-                "请先用远程调试端口启动 Chrome，并在 .env 设置 "
-                "CHROME_DEBUG_URL"
+                f"启动本机 Chrome 失败：{error}。"
+                "请确认已经安装 Google Chrome"
             ) from error
         self._playwright = playwright
         self._browser = browser
@@ -258,15 +257,15 @@ class ChromeBrowser:
 
 
 def create_chrome_browser(
-    cdp_url: str,
     *,
+    headless: bool = True,
     allow_private: bool = False,
     allowed_hosts: Sequence[str] | None = None,
     timeout_ms: int = 15_000,
 ) -> BrowserBackend:
     return ChromeBrowser(
         ChromeOptions(
-            cdp_url=cdp_url,
+            headless=headless,
             allow_private=allow_private,
             allowed_hosts=allowed_hosts,
             timeout_ms=timeout_ms,

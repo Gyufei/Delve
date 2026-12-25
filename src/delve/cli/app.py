@@ -54,7 +54,6 @@ from ..tools.skills import (
 from ..tools.subagent import SubagentEvent
 from .commands import CommandHandler
 from .config import (
-    chrome_debug_url_from_env,
     context_window_from_env,
     docs_dir_from_env,
     mcp_config_from_env,
@@ -542,8 +541,7 @@ def main() -> None:
     config = load_mcp_config(mcp_config_from_env())
     connection = connect_mcp_servers(config) if config is not None else None
     mcp = connection.value if connection is not None else None
-    chrome_url = chrome_debug_url_from_env()
-    browser = create_chrome_browser(chrome_url) if chrome_url else None
+    browser = create_chrome_browser()
     try:
         run_cli(
             sys.stdin,
@@ -554,7 +552,6 @@ def main() -> None:
             resume=_resume_from_args(sys.argv[1:]),
         )
     finally:
-        if browser is not None:
-            browser.close()
+        browser.close()
         if mcp is not None:
             mcp.close()
