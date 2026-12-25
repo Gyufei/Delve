@@ -12,7 +12,7 @@ from ..core.agent import describe_status
 from ..core.clock import format_timestamp
 from ..core.context import ContextBudget
 from ..core.memory import create_memory_store, memory_section
-from ..core.prompts import RESEARCH_PROMPT, date_section
+from ..core.prompts import ORCHESTRATOR_PROMPT, RESEARCH_PROMPT, date_section
 from ..core.session import (
     CompactConfig,
     Session,
@@ -45,6 +45,12 @@ from ..tools import create_tools
 from ..tools.browser import BrowserToolsOptions, create_browser_tools
 from ..tools.memory import create_memory_tools
 from ..tools.plan import create_plan_board, create_plan_tool, format_plan
+from ..tools.skills import (
+    compose_system_prompt,
+    create_skill_tools,
+    load_agents_md,
+    load_skills,
+)
 from ..tools.subagent import SubagentEvent
 from .commands import CommandHandler
 from .config import (
@@ -53,6 +59,7 @@ from .config import (
     docs_dir_from_env,
     mcp_config_from_env,
     price_of,
+    skills_dir_from_env,
     workspace_dir_from_env,
 )
 from .research import research, unique_tools
@@ -136,6 +143,24 @@ def run_cli(
     )
     memory_store = create_memory_store(memory_path, clock)
     session_store = create_session_store(sessions_path)
+    # skill 从 SKILLS_DIR 和工作目录的 .delve/skills/ 加载，前面的优先
+    skills_root = skills_dir_from_env()
+    skill_roots = [
+        root
+        for root in (skills_root, workspace_path / ".delve" / "skills")
+        if root is not None
+    ]
+    loaded_skills = load_skills(skill_roots)
+    skills = loaded_skills.skills
+    for problem in loaded_skills.problems:
+        write(f"（skill 没有加载：{problem}）\n")
+    agents_md = load_agents_md(workspace_path)
+    system_prompt = compose_system_prompt(
+        RESEARCH_PROMPT, agents_md=agents_md, skills=skills
+    )
+    orchestrator_prompt = compose_system_prompt(
+        ORCHESTRATOR_PROMPT, agents_md=agents_md, skills=skills
+    )
     cost = 0.0
     priced_all = True
     last_answer = ""
@@ -174,6 +199,7 @@ def run_cli(
                 *(browser_tools.tools if browser_tools is not None else []),
                 *create_memory_tools(memory_store),
                 create_plan_tool(plan),
+                *(create_skill_tools(skills) if skills else []),
                 *(mcp.tools if mcp is not None else []),
             ]
         ),
@@ -186,7 +212,7 @@ def run_cli(
         return Session(
             model,
             tools,
-            system_prompt=RESEARCH_PROMPT,
+            system_prompt=system_prompt,
             budget=ContextBudget(context_window=window),
             compact=CompactConfig(threshold_tokens=math.floor(window * 0.6)),
             restore=restore,
@@ -261,6 +287,7 @@ def run_cli(
         totals=totals,
         memory=memory_store,
         plan=plan,
+        skills=skills,
         sessions=session_store,
         new_session=start_new_session,
         resume_session=restore_session,
@@ -389,6 +416,7 @@ def run_cli(
                 confirm=confirm,
                 subagents=use_subagents,
                 on_subagent=on_subagent if use_subagents else None,
+                system_prompt=orchestrator_prompt if use_subagents else system_prompt,
             )
             if not streamed and outcome.answer:
                 print_piece("text", outcome.answer)

@@ -137,7 +137,6 @@ class Agent:
                 SystemMessage(content=self.system_prompt),
                 UserMessage(content=question),
             ]
-        definitions = [to_tool_definition(tool) for tool in self.tools]
         options = ChatOptions(on_text=self.on_text, on_reasoning=self.on_reasoning)
         seen: dict[str, int] = {}
         usage = empty_usage()
@@ -166,8 +165,10 @@ class Agent:
 
         while steps < self.max_steps:
             steps += 1
+            # 每一步都重新生成工具定义：search_tools 可能刚往 tools 里加了新工具
+            tools = [to_tool_definition(tool) for tool in self.tools]
             result = self.model.chat(
-                ChatRequest(messages=messages, tools=definitions or None),
+                ChatRequest(messages=messages, tools=tools or None),
                 options,
             )
             usage = add_usage(usage, result.usage)

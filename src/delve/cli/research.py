@@ -119,12 +119,17 @@ def research(
     verify: bool | VerifyConfig | dict[str, object] | None = None,
     subagents: bool | SubagentConfig | dict[str, object] | None = None,
     on_subagent: Callable[[SubagentEvent], None] | None = None,
+    system_prompt: str | None = None,
 ) -> ResearchResult:
     clock = now or (lambda: datetime.now().astimezone())
     verify_config = _verify_config(verify)
     subagent_config = _subagent_config(subagents)
     active_tools = list(tools)
-    system_prompt = RESEARCH_PROMPT
+    resolved_prompt = system_prompt or (
+        ORCHESTRATOR_PROMPT
+        if subagent_config is not None
+        else RESEARCH_PROMPT
+    )
     delegate: DelegateTool | None = None
     if subagent_config is not None:
         delegate = create_delegate_tool(
@@ -139,7 +144,6 @@ def research(
             )
         )
         active_tools.append(delegate.tool)
-        system_prompt = ORCHESTRATOR_PROMPT
     dynamic = [date_section(clock())]
     if memory is not None:
         remembered = memory_section(memory)
@@ -148,7 +152,7 @@ def research(
     result = Agent(
         model,
         active_tools,
-        system_prompt=system_prompt,
+        system_prompt=resolved_prompt,
         max_steps=max_steps,
         on_text=on_text,
         on_reasoning=on_reasoning,

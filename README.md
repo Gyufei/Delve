@@ -65,7 +65,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] RAG：embedding 客户端（分批发送、按 index 排序、沿用 OPENAI_* 配置）、按标题与段落切分并支持重叠硬切、JSON 持久化的暴力向量库（余弦相似度、元数据过滤、minScore、top-k）、按内容哈希增量建索引与检索命令行；设置 `DOCS_DIR` 后启动时自动同步索引并向 Agent 注册 `search_docs` / `grep_docs` / `read_doc` 工具
 - [x] 混合检索与 Agentic Search：BM25 关键词检索（jieba 中文分词）、RRF 按名次融合、向量 / 关键词 / 混合三种检索方式、对话模型重排、查询改写与多查询融合、grep 逐行查找、`search_docs` / `grep_docs` / `read_doc` 工具与文档来源登记、recall@k / MRR 评估对比
 - [x] 记忆：短期 / 长期记忆区分、Markdown 文件式记忆库（索引、同名更新、`ttl_days` 过期、关键词查找）、`remember` / `forget` / `recall` 工具、敏感信息写入前拦截、每轮 `<memory>` 动态注入、会话原子保存与损坏跳过、`/sessions`、`/resume`、`--resume` 恢复与中断工具调用修补
-- [x] 研究助手与引用：统一组装内置、网页、浏览器、本地文档、记忆、计划与 MCP 工具（重名只保留第一个、长结果落盘）、共享来源登记与编号、日期与记忆动态信息、最多 15 步；来源登记同时保存搜索摘要、网页正文、浏览器页面和文档内容；回答后附被引用来源（本地文档显示为「本地文档 路径」）并检查引用格式（未登记编号、查过资料但没有引用、数字句缺少来源、引用写在开头、自写来源列表），命令行用 `/research <问题>` 执行一次研究
+- [x] 研究助手与引用：统一组装内置、网页、浏览器、本地文档、记忆、计划、Skills 与 MCP 工具（重名只保留第一个、长结果落盘）、共享来源登记与编号、日期与记忆动态信息、最多 15 步；来源登记同时保存搜索摘要、网页正文、浏览器页面和文档内容；回答后附被引用来源（本地文档显示为「本地文档 路径」）并检查引用格式（未登记编号、查过资料但没有引用、数字句缺少来源、引用写在开头、自写来源列表），命令行用 `/research <问题>` 执行一次研究
 - [x] 引用核查与自我修订：逐句核查带引用的回答，先用代码检查句子里的数字是否在引用的来源中出现，再让模型对照来源原文评审并校验它给出的原文确实存在；支持并发核查、单句失败隔离、生成 → 核查 → 修改循环与三个停止条件（无问题、轮数用完、问题没有变少）；`research` 支持 `verify` 选项，命令行提供 `/verify` 核查上一个回答
 - [x] 计划与进度：`update_plan` 工具维护完整计划（`pending` / `in_progress` / `completed` / `failed`，失败需写明原因、同时只能有一步进行），每次更新返回整份计划与下一步提示；命令行更新计划时显示整份计划，可用 `/plan` 查看当前计划，`/clear` 会清空计划
 
@@ -77,7 +77,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] 子 Agent：`delegate_research` 把互不依赖的子问题同时交给子 Agent 调研（`concurrency` 并发上限、`max_tasks` 单次上限）；每个子 Agent 全新上下文、只交回截断后的精简结论；只给只读工具且不能再派子 Agent；单个子 Agent 未完成或出错不拖垮整批；主 Agent 与子 Agent 共用来源登记并分开统计用量
 - [ ] 多 Agent 协作：交接、共享状态、防循环与成本失控
 - [x] 浏览器操作：通过 Playwright 连接本机 Chrome 远程调试端口（不下载浏览器），快照提取带编号的可操作元素与正文、点击 / 输入 / 提交 / 分页读取、仅允许 http/https 与公网地址（可配域名白名单）、拦截页面跳转与页内请求、密码框拒绝输入、提交前确认、来源登记与引用检查；子 Agent 不提供浏览器工具
-- [ ] Skills 与渐进式披露：按需加载技能全文、`AGENTS.md`
+- [x] Skills 与渐进式披露：按 Agent Skills 标准解析、校验并加载 skill（只读 frontmatter，`SKILLS_DIR` 优先于工作目录），把名字与描述目录放进 system prompt，用到时用 `load_skill` 读全文、用 `read_skill_file` 读附带文件并限制在 skill 目录内；工作目录的 `AGENTS.md` 放进 system prompt；工具太多时用 `search_tools` 按需检索，新工具追加在末尾不破坏提示缓存
 - [ ] 人在回路：工具风险分级、审批流程、可恢复执行状态、主动澄清
 - [ ] 综合研究流程：计划 → 并行调研 → 引用核查 → 结构化报告
 
@@ -126,6 +126,7 @@ cp .env.example .env
 - **Anthropic**：填写 `ANTHROPIC_*` 并设置 `MODEL_PROVIDER=anthropic`。
 - **联网搜索**：设置 `SEARCH_PROVIDER`（`tavily` / `bocha` / `brave`）和对应的 `*_API_KEY`。
 - **本地文档**：设置 `DOCS_DIR` 并配置 `EMBEDDING_MODEL`。
+- **Skills**：可选设置 `SKILLS_DIR` 指向 skill 目录，也可以把 skill 放在 `AGENT_WORKSPACE/.delve/skills/`；工作目录里的 `AGENTS.md` 会自动放进 system prompt。
 - **浏览器**：先用远程调试端口启动本机 Chrome，再把调试地址填入 `CHROME_DEBUG_URL`（例如 `http://127.0.0.1:9222`），不填就不启用浏览器工具。macOS 启动示例：`"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --remote-debugging-port=9222 --user-data-dir="$HOME/.delve-chrome"`（Chrome 136+ 需要单独的用户数据目录）。
 - **MCP**：把服务器配置写到 `mcp.json`，或用 `MCP_CONFIG` 指定配置文件路径：
   - 本地服务器：`{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`，可配 `env`、`cwd`。
@@ -159,6 +160,7 @@ uv run delve
 - `/verify`：核查上一个回答里带引用的句子是否出自来源
 - `/sources`：列出本次会话里搜到、读过的网页和文档
 - `/plan`：查看当前的研究计划
+- `/skills`：列出可以用的 skill
 - `/mcp`：列出 MCP 服务器和它们的工具
 - `/context`：查看上一轮的上下文由哪些部分组成
 - `/compact`：把较早的对话压缩成摘要
@@ -178,6 +180,8 @@ uv run delve
 - **子 Agent**：`/research --subagents` 让主 Agent 用 `delegate_research` 把互不依赖的子问题并行交给子 Agent；每个子 Agent 使用独立上下文和只读工具（去掉写文件、HTTP 请求、浏览器操作、记忆写入、计划与 `delegate_research` 自身），只交回截断后的结论。运行中显示每个子 Agent 的开始与完成进度，结束时分别显示主 Agent、子 Agent 和合计用量；来源编号由主 Agent 和子 Agent 共用。
 - **浏览器**：配置 `CHROME_DEBUG_URL` 后注册 `browser_open`、`browser_click`、`browser_type`、`browser_read` 四个工具，按需连接本机 Chrome 并在独立上下文中打开标签页（禁止下载与 Service Worker）；打开页面时登记来源，正文按页返回并包裹为不可信内容；拒绝非 http/https、本机与内网地址，拦截页面跳转与页内请求，密码框拒绝输入，`browser_type` 提交表单前需要确认；退出时关闭标签页和浏览器连接。
 - **计划**：问题要查三件以上时，Agent 会用 `update_plan` 列出计划并按步骤更新状态；每次更新显示整份计划，`/plan` 可随时查看当前计划，`/clear` 会清空计划。
+- **Skills**：启动时从 `SKILLS_DIR` 和工作目录的 `.delve/skills/` 加载 skill，前面的目录优先；加载器只读 `SKILL.md` 开头的 frontmatter，按标准校验 `name` 与 `description`，不合格或重名的会跳过并提示原因。名字和描述组成的目录放进 system prompt，Agent 判断用得上时用 `load_skill` 读全文，再用 `read_skill_file` 读 `references/` 等附带文件（路径限制在 skill 目录内，长文件分页返回）。工作目录的 `AGENTS.md` 也会放进 system prompt（过长时截断）；`/skills` 列出当前可用的 skill。
+- **按需检索工具**：`create_tool_search()` 一开始只给模型核心工具和 `search_tools`，用关键词按相关程度搜索未加载的工具（名字匹配 2 分、描述匹配 1 分），新工具追加在工具列表末尾以保留提示缓存；Agent 每一步重新生成工具定义，搜到的工具下一步就能调用。
 - **本地文档**：配置 `DOCS_DIR` 时，启动会增量同步 `<DOCS_DIR>/.rag/index.json` 并向 Agent 注册 `search_docs`、`grep_docs`、`read_doc` 三个工具；未配置时不会读取 embedding 配置。
 - **工具确认**：写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认，默认不同意。
 - **MCP 工具**：工具名会加上 `服务器名__工具名` 前缀；只有配置了 `trust` 或服务器声明只读（`readOnlyHint`）的工具才免于确认；`/mcp` 可查看连接状态、协议版本和工具列表。
@@ -254,7 +258,7 @@ delve/
 ├── .env.example              # 环境变量模板
 ├── src/delve/
 │   ├── __init__.py / __main__.py            # 入口，转发到 cli.main
-│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、浏览器工具与退出关闭、记忆与会话目录、计划板、会话循环、自动保存与 --resume 恢复、/verify 核查处理与中断处理）、commands.py（/model /cost /memory /sessions /resume /research /verify /context /compact /sources /plan /mcp /clear 等命令）、research.py（一次性研究流程、工具去重、引用核查修改与子 Agent 编排选项）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取，含 CHROME_DEBUG_URL）
+│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、浏览器工具与退出关闭、技能与 AGENTS.md 加载、记忆与会话目录、计划板、会话循环、自动保存与 --resume 恢复、/verify 核查处理与中断处理）、commands.py（/model /cost /memory /sessions /resume /research /verify /context /compact /sources /plan /skills /mcp /clear 等命令）、research.py（一次性研究流程、工具去重、引用核查修改与子 Agent 编排选项）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取，含 CHROME_DEBUG_URL、SKILLS_DIR）
 │   ├── core/                 # Agent 核心（只依赖自身）
 │   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
 │   │   ├── session.py        # 多轮对话会话：历史延续与清空、累计用量、中途切换模型、历史自动压缩、从保存状态恢复
@@ -277,7 +281,7 @@ delve/
 │   │   ├── retry.py          # 错误分类与重试包装：with_retry()、退避、Retry-After、单次调用超时
 │   │   ├── sse.py            # 手写 SSE 解析器
 │   │   └── errors.py         # ModelError / NetworkError 与响应到错误的转换
-│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、browser（browser_open / browser_click / browser_type / browser_read）、remember / forget / recall（memory.py）、update_plan 与计划校验/格式化（plan.py）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）、subagent（run_subagent、delegate_research 工具与工具白名单、用量汇总）
+│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、browser（browser_open / browser_click / browser_type / browser_read）、remember / forget / recall（memory.py）、update_plan 与计划校验/格式化（plan.py）、skills（SKILL.md 解析与校验、目录加载、load_skill / read_skill_file、AGENTS.md 与 system prompt 组装）、tool_search（search_tools 与按需加载工具）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）、subagent（run_subagent、delegate_research 工具与工具白名单、用量汇总）
 │   ├── integrations/         # 外部接入：
 │   │   ├── browser/          # 浏览器接入：页面接口与快照类型（page.py）、网址与域名策略（policy.py）、连接本机 Chrome 远程调试端口与请求拦截（chrome.py）
 │   │   ├── mcp/              # 配置解析与环境变量展开（config.py）、工具转换与审批规则（tools.py）、官方 SDK 连接（client.py）、多服务器状态与容错（host.py）
@@ -286,6 +290,7 @@ delve/
 │   │   └── html.py           # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
 │   └── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、对话模型重排（rerank.py）、grep（grep.py）、增量索引与检索命令行（indexer.py）
 ├── evals/                    # 评估（不在主链路上）：rag/eval.py（检索对比）、rag/rewrite.py（查询改写）、rag/qa.json 与 rag/docs/（示例问答集与文档）、runs/（运行结果）
+├── skills/                   # 示例 skill：vendor-comparison、fact-check
 └── tests/                    # 主链路离线测试（pytest），按 src/delve 分层；tests/evals/ 放评估相关测试，tests/fixtures/ 放本地 MCP 夹具，tests/helpers/ 放假模型、模拟服务与假浏览器
 ```
 

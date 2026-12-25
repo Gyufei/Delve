@@ -8,6 +8,7 @@ from ..integrations.mcp import McpHost
 from ..integrations.web import SourceRegistry, format_source_line
 from ..llm.providers import PROVIDERS, Provider
 from ..tools.plan import PlanBoard, format_plan
+from ..tools.skills import Skill
 
 HELP = """命令：
   /model [openai|anthropic]  查看或切换协议，对话历史保留
@@ -19,6 +20,7 @@ HELP = """命令：
   /verify                    核查上一个回答的引用是不是出自来源
   /sources                   列出这次会话里搜到、读过的网页和文档
   /plan                      查看当前的研究计划
+  /skills                    列出可以用的 skill
   /mcp                       列出 MCP 服务器和它们的工具
   /context                   查看上一轮的上下文由哪些部分组成
   /compact                   把较早的对话压缩成摘要
@@ -41,6 +43,7 @@ class CommandHandler:
         totals: Callable[[], str],
         memory: MemoryStore | None = None,
         plan: PlanBoard | None = None,
+        skills: list[Skill] | None = None,
         sessions: SessionStore | None = None,
         new_session: Callable[[Model], Session] | None = None,
         resume_session: Callable[[str, Model], Session] | None = None,
@@ -57,6 +60,7 @@ class CommandHandler:
         self._totals = totals
         self.memory = memory
         self.plan = plan
+        self.skills = skills or []
         self.sessions = sessions
         self._new_session = new_session
         self._resume_session = resume_session
@@ -84,6 +88,18 @@ class CommandHandler:
                 write(f"{format_plan(steps)}\n")
             else:
                 write("还没有计划。问题比较复杂时，研究助手会先列出计划\n")
+            return None
+        if command == "/skills":
+            if self.skills:
+                lines = "\n".join(
+                    f"- {skill.name}：{skill.description}"
+                    for skill in self.skills
+                )
+                write(f"{lines}\n")
+            else:
+                write(
+                    "没有可以用的 skill。把 skill 放在 SKILLS_DIR 或者工作目录的 .delve/skills/ 下面\n"
+                )
             return None
         if command == "/memory":
             memories = self.memory.list() if self.memory is not None else []
