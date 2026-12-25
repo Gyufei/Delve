@@ -441,7 +441,12 @@ class MockLLM:
                 self._json(200, {"data": data, "model": body.get("model", "mock-embedding")})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        # shutdown() 要等一次轮询结束，默认 0.5s 会让每个用例的 teardown 白等半秒
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.005},
+            daemon=True,
+        )
         self.thread.start()
 
     @property

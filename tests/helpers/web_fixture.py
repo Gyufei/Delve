@@ -237,7 +237,12 @@ class WebFixture:
         self._server.daemon_threads = True
         host, port = self._server.server_address
         self.base = f"http://{host}:{port}"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        # shutdown() 要等一次轮询结束，默认 0.5s 会让每个用例的 teardown 白等半秒
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.005},
+            daemon=True,
+        )
         self._thread.start()
         return self
 
