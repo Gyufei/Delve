@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from ..core.failover import AllFailedError, Cooldowns, FailoverInfo, run_with_failover
 from ..core.types import OperationResult
 from .html import strip_tags
 
@@ -270,3 +271,80 @@ def search_provider_from_env(
         "brave": create_brave_search,
     }[name]
     return create(api_key)
+
+
+class _SearchOutcomeError(Exception):
+    def __init__(self, result: OperationResult[list[SearchResult]]) -> None:
+        super().__init__(result.message or result.code or "搜索失败")
+        self.result = result
+
+
+class FailoverSearchProvider:
+    def __init__(
+        self,
+        providers: list[SearchProvider],
+        *,
+        cooldowns: Cooldowns | None = None,
+        on_failover=None,
+    ) -> None:
+        if not providers:
+            raise ValueError("至少要有一个搜索服务")
+        self._providers = providers
+        self.name = ">".join(provider.name for provider in providers)
+        self._cooldowns = cooldowns or Cooldowns()
+        self._on_failover = on_failover
+
+    def search(
+        self, query: str, limit: int = 5
+    ) -> OperationResult[list[SearchResult]]:
+        def call(provider: SearchProvider) -> OperationResult[list[SearchResult]]:
+            result = provider.search(query, limit)
+            if result.outcome == "ok":
+                return result
+            raise _SearchOutcomeError(result)
+
+        try:
+            return run_with_failover(
+                self._providers,
+                call,
+                cooldowns=self._cooldowns,
+                should_failover=lambda _error, _kind: True,
+                error_kind=lambda error: (
+                    error.result.code or "search_error"
+                    if isinstance(error, _SearchOutcomeError)
+                    else type(error).__name__
+                ),
+                on_failover=self._on_failover,
+            )
+        except AllFailedError as error:
+            attempts = [
+                {
+                    "provider": getattr(attempt, "name", ""),
+                    "kind": attempt.kind,
+                    "message": str(attempt.error),
+                }
+                for attempt in error.attempts
+            ]
+            last = None
+            if error.attempts and isinstance(error.attempts[-1].error, _SearchOutcomeError):
+                last = error.attempts[-1].error.result
+            return OperationResult(
+                outcome="error",
+                code="all_failed",
+                message=str(error),
+                metadata={
+                    "attempts": attempts,
+                    **({"last_code": last.code} if last and last.code else {}),
+                },
+            )
+
+
+def with_search_failover(
+    providers: list[SearchProvider],
+    *,
+    cooldowns: Cooldowns | None = None,
+    on_failover=None,
+) -> SearchProvider:
+    return FailoverSearchProvider(
+        providers, cooldowns=cooldowns, on_failover=on_failover
+    )

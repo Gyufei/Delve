@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from ..core.agent import Agent, describe_status
+from ..core.deadline import Signal
 from ..core.parallel import Rejected, map_limit
 from ..core.prompts import SUBAGENT_PROMPT
 from ..core.text import truncate
@@ -67,6 +68,7 @@ class SubagentOptions:
     max_chars: int = 1500
     tracer: Tracer | None = None
     trace_attributes: Attributes | None = None
+    signal: Signal | None = None
 
 
 @dataclass
@@ -131,6 +133,7 @@ def _execute_subagent(
         on_tool_call=on_tool_call,
         tracer=options.tracer,
         trace_name=None,
+        signal=options.signal,
     ).run(subagent_prompt(task))
     status: SubagentStatus = (
         "completed"

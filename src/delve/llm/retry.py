@@ -10,6 +10,7 @@ from typing import Any, Literal
 import httpx
 
 from .errors import ModelError, NetworkError
+from ..core.deadline import DeadlineExceededError, Signal
 from ..core.types import ChatOptions, ChatRequest, ChatResult, Model
 
 ErrorKind = Literal[
@@ -22,6 +23,7 @@ ErrorKind = Literal[
     "auth",
     "bad_request",
     "aborted",
+    "deadline",
     "unknown",
 ]
 
@@ -77,6 +79,8 @@ def parse_retry_after(headers: Any, now: float | None = None) -> float | None:
 def classify_error(error: BaseException) -> ErrorInfo:
     if isinstance(error, KeyboardInterrupt):
         return ErrorInfo(kind="aborted", retryable=False)
+    if isinstance(error, DeadlineExceededError):
+        return ErrorInfo(kind="deadline", retryable=False)
     if isinstance(error, (TimeoutError, httpx.TimeoutException)):
         return ErrorInfo(kind="timeout", retryable=True)
     if isinstance(error, (NetworkError, httpx.TransportError)):
@@ -130,7 +134,7 @@ class RetryOptions:
     timeout_ms: int = 120_000
     max_retry_after_ms: int = 60_000
     on_retry: Callable[[RetryInfo], None] | None = None
-    sleep: Callable[[float], None] = time.sleep
+    sleep: Callable[[float], None] | None = None
     random: Callable[[], float] = _random.random
 
 
@@ -143,7 +147,13 @@ class RetryingModel:
     def chat(self, request: ChatRequest, options: ChatOptions | None = None) -> ChatResult:
         options = options or ChatOptions()
         opts = self._options
+        signal: Signal | None = options.signal
+        timeout_ms = opts.timeout_ms
+        if options.timeout_ms is not None:
+            timeout_ms = min(timeout_ms, options.timeout_ms)
         for attempt in range(opts.max_retries + 1):
+            if signal is not None and signal.is_set():
+                raise DeadlineExceededError()
             partial = False
 
             def track(callback: Callable[[str], None] | None) -> Callable[[str], None] | None:
@@ -160,12 +170,15 @@ class RetryingModel:
             call_options = ChatOptions(
                 on_text=track(options.on_text),
                 on_reasoning=track(options.on_reasoning),
-                timeout_ms=opts.timeout_ms,
+                timeout_ms=timeout_ms,
+                signal=signal,
             )
             try:
                 return self._model.chat(request, call_options)
             except Exception as error:
                 info = classify_error(error)
+                if signal is not None and signal.is_set():
+                    raise
                 if not info.retryable or attempt >= opts.max_retries:
                     raise
                 delay_ms = backoff_delay(
@@ -185,7 +198,15 @@ class RetryingModel:
                             partial=partial,
                         )
                     )
-                opts.sleep(delay_ms)
+                if opts.sleep is not None:
+                    opts.sleep(delay_ms)
+                elif signal is not None:
+                    if signal.wait(delay_ms / 1000):
+                        raise DeadlineExceededError() from error
+                else:
+                    time.sleep(delay_ms / 1000)
+                if signal is not None and signal.is_set():
+                    raise DeadlineExceededError() from error
         raise AssertionError("unreachable")
 
 

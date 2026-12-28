@@ -87,7 +87,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] 评分方法：代码评分器（事实断言 / 引用 / 轨迹）、LLM 细则评分与成对比较、人工标注校准、运行方差
 - [x] 评估对比：评估集版本管理、基线与回归对比、门禁策略、Markdown 报告与模型横评（暂不含 CI 接入）
 - [x] 可观测性：手写轻量 trace，覆盖主对话 Agent、工具执行、会话压缩、研究、子 Agent、引用核查与深度研究全链路；span 记录状态、耗时、事件（权限决策 / 审批 / 中断 / 重试 / 压缩 / 核查轮次）与 OpenTelemetry GenAI 约定的模型、用量、工具属性；支持上下文传播、OTLP/HTTP JSON 与 Langfuse 导出、trace 树与用量摘要、失败定位、内容采集脱敏
-- [ ] 可靠性：多模型故障转移、错误分类与冷却、时间预算、幂等、优雅降级、检查点
+- [x] 可靠性：多模型故障转移（按错误类型切换备选模型、冷却与恢复、流式部分输出后不切换）、时间预算与截止期限、有副作用工具的幂等缓存（会话内与文件持久化）、检查点断点恢复、深度研究超时与核查跳过等优雅降级、故障注入辅助测试
 - [ ] 成本与延迟：按任务统计成本、提示缓存、按难度选模型、批处理、预算上限
 - [ ] 提示注入防护：把工具输出当数据、限制外传、红队用例
 - [ ] 权限与沙箱：最小权限、Docker 沙箱代码执行、网络与文件白名单、密钥隔离
@@ -128,6 +128,7 @@ cp .env.example .env
 - **本地文档**：设置 `DOCS_DIR` 并配置 `EMBEDDING_MODEL`。
 - **Skills**：可选设置 `SKILLS_DIR` 指向 skill 目录，也可以把 skill 放在 `AGENT_WORKSPACE/.delve/skills/`；工作目录里的 `AGENTS.md` 会自动放进 system prompt。
 - **追踪**：可选；启动时加 `--trace` 或设置 `DELVE_TRACE=1` 在终端查看 trace，生产环境可配置 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` 导出到 Langfuse（`LANGFUSE_BASE_URL` 默认 `http://localhost:3000`），需要记录模型输入输出时设置 `DELVE_TRACE_CONTENT=1`。
+- **可靠性**：可选配置 `ALT_BASE_URL` / `ALT_API_KEY` / `ALT_MODEL` 提供备用模型，主模型遇到限流、服务端错误、超时、网络、额度或鉴权问题时自动切换并冷却；`DEEP_TIME_BUDGET_MS` / `DEEP_RESERVE_MS` 控制深度研究的总时间预算与写报告/核查预留时间，`DEEP_CHECKPOINT` 指定断点文件，`IDEMPOTENCY_FILE` 指定有副作用工具的跨进程幂等缓存文件。
 - **MCP**：把服务器配置写到 `mcp.json`，或用 `MCP_CONFIG` 指定配置文件路径：
   - 本地服务器：`{ "mcpServers": { "名字": { "command": "...", "args": [...] } } }`，可配 `env`、`cwd`。
   - 远程服务器：`{ "url": "https://...", "headers": {...} }`。
@@ -180,7 +181,8 @@ uv run delve
 - **来源与引用**：联网搜索、读取网页和检索本地文档时，回答会用 `[编号]` 标明来源并附上引用列表；本地文档在来源列表和 `/sources` 中显示为 `本地文档 路径`。来源登记会保存读到的搜索摘要、网页正文与文档内容，供引用核查对照。
 - **引用核查**：`/verify` 逐句核查上一个回答中带引用的句子：先检查数字是否出现在所引用来源里，数字没问题再交给模型评审，并用代码复核评审给出的原文确实在来源中。结果按句输出 `✓`（有支撑）、`~`（部分支撑）、`✗`（没有支撑）、`?`（没法核查）及统计；评判异常只影响对应句子。
 - **子 Agent**：`/research --subagents` 让主 Agent 用 `delegate_research` 把互不依赖的子问题并行交给子 Agent；每个子 Agent 使用独立上下文和只读工具（去掉写文件、HTTP 请求、浏览器操作、记忆写入、计划、向用户提问与 `delegate_research` 自身），只交回截断后的结论。运行中显示每个子 Agent 的开始与完成进度，结束时分别显示主 Agent、子 Agent 和合计用量；来源编号由主 Agent 和子 Agent 共用。
-- **深度研究**：`/deep <问题>` 先让模型把问题拆成最多 5 个子问题并显示计划，可回车确认、输入用 `;` 或 `；` 分隔的新子问题修改，或输入 `n` 取消；确认后每个子问题交给一个子 Agent 并行调研，完成后按调研结论写结构化报告，再逐句核查并修订引用。运行中显示计划、子问题进度、写报告和核查结果；结束后打印报告与引用检查，自动附上来源并保存到工作目录 `reports/<日期-时间>-<问题开头>.md`，同时把本次用量计入会话花费。报告不写入对话历史。
+- **深度研究**：`/deep <问题>` 先让模型把问题拆成最多 5 个子问题并显示计划，可回车确认、输入用 `;` 或 `；` 分隔的新子问题修改，或输入 `n` 取消；确认后每个子问题交给一个子 Agent 并行调研，完成后按调研结论写结构化报告，再逐句核查并修订引用。运行中显示计划、子问题进度、写报告和核查结果；结束后打印报告与引用检查，自动附上来源并保存到工作目录 `reports/<日期-时间>-<问题开头>.md`，同时把本次用量计入会话花费。报告不写入对话历史。设置时间预算后，调研阶段使用扣除写报告与核查预留后的剩余时间，超时的子问题会标记「时间预算用完了，没有查完」并继续完成其余部分；时间不够时跳过核查并在报告和结果中列出降级原因。设置 `DEEP_CHECKPOINT` 后，计划、已确认子问题、已完成子 Agent 结果与报告会写入检查点，中断后重跑会跳过已完成步骤。
+- **可靠性**：模型调用先做同提供方的瞬时错误重试（只重试模型请求，不重复执行工具），配置备用模型后遇到限流（429）、服务端错误（5xx / 529）、超时、网络、额度（402）或鉴权（401 / 403）会切换到备选模型，400 / 上下文超长 / 取消不切换；冷却时间从 30 秒开始翻倍、最长 10 分钟，成功后清零，全部冷却时选择剩余冷却最短的模型，已经流式输出部分内容后不再切换。时间预算由截止期限信号统一约束模型调用、Agent 循环与子 Agent，到期后不再发起新调用并触发检查点恢复或降级。有副作用的工具按「工具名 + 排序后的参数」生成幂等键，成功后才缓存，重复调用直接返回上次结果并提示没有重复执行，只读工具不受影响。
 - **追踪与可观测性**：用 `--trace` 或 `DELVE_TRACE=1` 开启后，每次顶层操作（对话轮次、研究、深度研究、`/verify`、压缩）结束会打印 trace 树与摘要（模型调用次数、工具调用次数、token、错误与最慢调用）。主对话轮次为 `invoke_agent chat`，下挂模型 `chat <模型>`、工具 `execute_tool <工具>` 与 `session.compact`；`/research` 为 `invoke_agent research`，包含 `research.citations`、引用核查与逐句 `verify_claim N`、修订 `revise_answer` 和子 Agent `invoke_agent subagent`；`/deep` 为 `invoke_agent deep_research`，包含 `deep_research.plan`、`deep_research.review`、`deep_research.investigate`（下挂并行子 Agent）、`deep_research.report`、`deep_research.verify` 与 `deep_research.citations`。span 记录风险等级、权限决策、审批、中断、工具结果、用量与错误类型，OpenTelemetry GenAI 语义属性便于接入现有观测系统。设置 `LANGFUSE_PUBLIC_KEY` 与 `LANGFUSE_SECRET_KEY` 时通过 OTLP/HTTP JSON 导出到 Langfuse（`LANGFUSE_BASE_URL` 默认 `http://localhost:3000`）；设置 `DELVE_TRACE_CONTENT=1` 会把模型输入输出写入 trace，写入前对密钥、邮箱、手机号、身份证号脱敏并截断。
 - **浏览器**：内置 `browser_open`、`browser_click`、`browser_type`、`browser_read` 四个工具，首次使用时无头启动本机已安装的 Google Chrome，并在独立上下文中打开标签页（禁止下载与 Service Worker）；打开页面时登记来源，正文按页返回并包裹为不可信内容；拒绝非 http/https、本机与内网地址，拦截页面跳转与页内请求，密码框拒绝输入，`browser_type` 提交表单前需要确认；退出时关闭标签页和浏览器连接。
 - **计划**：问题要查三件以上时，Agent 会用 `update_plan` 列出计划并按步骤更新状态；每次更新显示整份计划，`/plan` 可随时查看当前计划，`/clear` 会清空计划。
@@ -283,9 +285,13 @@ delve/
 ├── .env.example              # 环境变量模板
 ├── src/delve/
 │   ├── __init__.py / __main__.py            # 入口，转发到 cli.main
-│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、浏览器工具与退出关闭、技能与 AGENTS.md 加载、记忆与会话目录、计划板、权限策略与会话授权、确认和主动提问回调、会话循环、自动保存与 --resume 恢复、/verify 核查处理、深度研究进度与中断处理、--trace 追踪展示与导出）、commands.py（/model /cost /memory /sessions /resume /research /deep /verify /context /compact /sources /plan /skills /permissions /mcp /clear 等命令）、research.py（一次性研究流程、工具去重、引用核查修改与子 Agent 编排选项）、deep_research.py（深度研究固定流程：规划解析与确认、并行子 Agent 调研、结构化报告、引用核查与修订、报告保存）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取，含追踪开关）
+│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、浏览器工具与退出关闭、技能与 AGENTS.md 加载、记忆与会话目录、计划板、权限策略与会话授权、确认和主动提问回调、会话循环、自动保存与 --resume 恢复、/verify 核查处理、深度研究进度与中断处理、--trace 追踪展示与导出）、commands.py（/model /cost /memory /sessions /resume /research /deep /verify /context /compact /sources /plan /skills /permissions /mcp /clear 等命令）、research.py（一次性研究流程、工具去重、引用核查修改与子 Agent 编排选项）、deep_research.py（深度研究固定流程：规划解析与确认、并行子 Agent 调研、结构化报告、引用核查与修订、报告保存、时间预算下的超时降级与检查点恢复）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取，含追踪开关与可靠性配置）
 │   ├── core/                 # Agent 核心（只依赖自身）
 │   │   ├── trace.py          # 轻量追踪：span / 事件 / 状态、contextvars 上下文传播、OTLP/HTTP JSON 与 Langfuse 导出、脱敏与内容截断、trace 树与摘要、失败定位
+│   │   ├── deadline.py       # 时间预算：Signal / Deadline / DeadlineModel、剩余时间与截止期限中断
+│   │   ├── failover.py       # 故障转移核心：模型冷却、按剩余冷却排序、失败汇总与切换回调
+│   │   ├── checkpoint.py     # 检查点：JSON 读写、成功步骤缓存、原子写入与并发保护
+│   │   ├── idempotency.py    # 幂等：内存与文件缓存、确定性参数键、有副作用工具包装
 │   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏、暂停现场与按答复恢复
 │   │   ├── permissions.py    # 工具风险等级、权限策略与授权判断：risk_of / decide / describe_risk
 │   │   ├── run_store.py      # 暂停运行的保存与恢复：JSON 持久化、待答复描述、run_resumable / resume_run
@@ -305,8 +311,10 @@ delve/
 │   ├── llm/                  # 模型协议层：
 │   │   ├── openai.py         # 手写 OpenAI 兼容客户端：create_openai_model()、增量 Accumulator
 │   │   ├── anthropic.py      # Anthropic 协议适配器：请求转换、命名事件流式解析、用量与停止原因换算
-│   │   ├── providers.py      # 按协议创建模型：create_model()、create_cheap_model()、provider_from_env()
-│   │   ├── retry.py          # 错误分类与重试包装：with_retry()、退避、Retry-After、单次调用超时
+│   │   ├── providers.py      # 按协议创建模型：create_model()、create_cheap_model()、create_alt_model()、create_failover_model()、provider_from_env()
+│   │   ├── retry.py          # 错误分类与重试包装：with_retry()、退避、Retry-After、单次调用超时、信号与截止期限感知
+│   │   ├── failover.py       # 模型故障转移：按错误类型切换备选模型、部分流式输出保护、冷却与切换通知
+│   │   ├── faults.py         # 故障注入辅助：faulty_model / slow_model，用于离线验证重试、切换与超时
 │   │   ├── trace.py          # 模型追踪包装：TracedModel / trace_model / ensure_traced_model，记录 GenAI 模型请求响应、用量、错误分类与可选脱敏内容
 │   │   ├── sse.py            # 手写 SSE 解析器
 │   │   └── errors.py         # ModelError / NetworkError 与响应到错误的转换
@@ -315,7 +323,7 @@ delve/
 │   │   ├── browser/          # 浏览器接入：页面接口与快照类型（page.py）、网址与域名策略（policy.py）、启动本机 Chrome 与请求拦截（chrome.py）
 │   │   ├── mcp/              # 配置解析与环境变量展开（config.py）、工具转换与审批规则（tools.py）、官方 SDK 连接（client.py）、多服务器状态与容错（host.py）
 │   │   ├── web/              # 带过期时间的缓存（cache.py）、来源登记（sources.py，保存读到的内容）、抓取与内网地址检查（fetch.py）、引用整理、来源展示与引用格式检查（references.py）、引用核查与生成-核查-修改循环（verify.py）
-│   │   ├── search.py         # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
+│   │   ├── search.py         # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择、故障转移与冷却
 │   │   └── html.py           # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
 │   └── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、对话模型重排（rerank.py）、grep（grep.py）、增量索引与检索命令行（indexer.py）
 ├── evals/                    # 评估（不在主链路上）：agent/（研究助手评估：评估集与标注、运行器、代码与 LLM 评分器、基线/回归/门禁、模型横评、固定离线环境与命令行）、rag/eval.py（检索对比）、rag/rewrite.py（查询改写）、rag/qa.json 与 rag/docs/（示例问答集与文档）、runs/（运行结果）

@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 
@@ -59,3 +60,38 @@ def trace_from_env() -> bool:
 
 def trace_content_from_env() -> bool:
     return _flag_from_env("DELVE_TRACE_CONTENT")
+
+
+def _positive_ms_from_env(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} 要是正数（毫秒），现在填的是：{raw}")
+    return value
+
+
+def deep_time_budget_ms_from_env() -> float | None:
+    return _positive_ms_from_env("DEEP_TIME_BUDGET_MS")
+
+
+def deep_reserve_ms_from_env() -> float | None:
+    return _positive_ms_from_env("DEEP_RESERVE_MS")
+
+
+def deep_checkpoint_from_env() -> Path | None:
+    raw = os.environ.get("DEEP_CHECKPOINT", "").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser()
+
+
+def idempotency_file_from_env() -> Path | None:
+    raw = os.environ.get("IDEMPOTENCY_FILE", "").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser()

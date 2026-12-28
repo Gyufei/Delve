@@ -10,8 +10,15 @@ from typing import TextIO, cast
 from dotenv import load_dotenv
 
 from ..core.agent import describe_status
+from ..core.checkpoint import open_checkpoint
 from ..core.clock import format_timestamp
 from ..core.context import ContextBudget
+from ..core.failover import FailoverInfo
+from ..core.idempotency import (
+    file_idempotency_store,
+    idempotent,
+    memory_idempotency_store,
+)
 from ..core.memory import create_memory_store, memory_section
 from ..core.permissions import (
     DEFAULT_POLICY,
@@ -53,7 +60,13 @@ from ..integrations.web import (
     format_verification,
     verify_citations,
 )
-from ..llm.providers import Provider, create_model, provider_from_env
+from ..llm.failover import with_failover
+from ..llm.providers import (
+    Provider,
+    create_alt_model,
+    create_model,
+    provider_from_env,
+)
 from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
 from ..llm.trace import ensure_traced_model
 from ..tools import create_tools
@@ -71,7 +84,11 @@ from ..tools.subagent import SubagentEvent, SubagentResult
 from .commands import CommandHandler
 from .config import (
     context_window_from_env,
+    deep_checkpoint_from_env,
+    deep_reserve_ms_from_env,
+    deep_time_budget_ms_from_env,
     docs_dir_from_env,
+    idempotency_file_from_env,
     mcp_config_from_env,
     price_of,
     skills_dir_from_env,
@@ -143,6 +160,8 @@ def run_cli(
     tracer: Tracer | None = None,
     trace_content: bool = False,
 ) -> Session:
+    notice_lock = threading.Lock()
+
     def write(text: str) -> None:
         output_stream.write(text)
         output_stream.flush()
@@ -244,14 +263,49 @@ def run_cli(
                         "partial": info.partial,
                     },
                 )
-            write(retry_notice(info))
+            with notice_lock:
+                write(retry_notice(info))
 
-        model = with_retry(create_model(name), RetryOptions(on_retry=on_retry))
+        def on_failover(info: FailoverInfo) -> None:
+            target = info.to_name or "没有可用备用"
+            if tracer is not None:
+                tracer.add_event(
+                    "failover",
+                    {
+                        "from": info.from_name,
+                        "to": info.to_name or "",
+                        "kind": info.kind,
+                        "cooldown_ms": info.cooldown_ms,
+                    },
+                )
+            with notice_lock:
+                write(
+                    f"\n（模型切换：{info.from_name} → {target}，"
+                    f"{info.kind}，冷却 {info.cooldown_ms / 1000:g} 秒）\n"
+                )
+
+        retry_options = RetryOptions(
+            max_retries=1,
+            max_retry_after_ms=5_000,
+            on_retry=on_retry,
+        )
+        primary = with_retry(create_model(name), retry_options)
+        alt = create_alt_model()
+        if alt is not None:
+            model: Model = with_failover(
+                [primary, with_retry(alt, retry_options)],
+                on_failover=on_failover,
+            )
+        else:
+            model = primary
         return ensure_traced_model(
             model, tracer, capture_content=trace_content
         )
 
     window = context_window if context_window is not None else context_window_from_env()
+    deep_time_budget_ms = deep_time_budget_ms_from_env()
+    deep_reserve_ms = deep_reserve_ms_from_env()
+    deep_checkpoint_path = deep_checkpoint_from_env()
     resolved_policy = policy if policy is not None else DEFAULT_POLICY
     grants: set[str] = set()
     plan = create_plan_board()
@@ -278,6 +332,13 @@ def run_cli(
         ),
         workspace,
     )
+    idempotency_path = idempotency_file_from_env()
+    idempotency_store = (
+        file_idempotency_store(idempotency_path)
+        if idempotency_path is not None
+        else memory_idempotency_store()
+    )
+    tools = idempotent(tools, idempotency_store)
 
     def make_session(
         model: Model, restore: SessionRestore | None = None
@@ -621,6 +682,11 @@ def run_cli(
                 write(line)
 
         try:
+            checkpoint = (
+                open_checkpoint(deep_checkpoint_path)
+                if deep_checkpoint_path is not None
+                else None
+            )
             result = deep_research(
                 question,
                 model=handler.session.model,
@@ -630,6 +696,9 @@ def run_cli(
                 on_event=on_event,
                 now=clock,
                 tracer=tracer,
+                time_budget_ms=deep_time_budget_ms,
+                reserve_ms=deep_reserve_ms,
+                checkpoint=checkpoint,
             )
             if result.status == "cancelled":
                 write("已取消\n")
@@ -637,6 +706,8 @@ def run_cli(
             count_cost(result.usage.total)
             path = save_report(workspace_path, question, result.text, clock())
             write(f"\n{result.text}\n")
+            for item in result.degraded:
+                write(f"（降级：{item}）\n")
             if not result.citations.ok:
                 write(
                     f"\n（引用检查：{'；'.join(result.citations.problems)}）\n"

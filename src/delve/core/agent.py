@@ -5,6 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
+from .deadline import DeadlineExceededError, Signal
 from .permissions import PermissionPolicy
 from .prompts import SYSTEM_PROMPT
 from .tool import (
@@ -157,6 +158,7 @@ class Agent:
         tracer: Tracer | None = None,
         trace_name: str | None = "agent",
         trace_attributes: Attributes | None = None,
+        signal: Signal | None = None,
     ) -> None:
         self.model = model
         self.tools = tools
@@ -177,6 +179,7 @@ class Agent:
         self.tracer = tracer
         self.trace_name = trace_name
         self.trace_attributes = trace_attributes
+        self.signal = signal
 
     def _tool_context(self) -> ToolContext:
         return ToolContext(
@@ -241,7 +244,13 @@ class Agent:
         state: _LoopState,
         resumed: tuple[list[ToolCall], list[ToolResult]] | None = None,
     ) -> AgentResult:
-        options = ChatOptions(on_text=self.on_text, on_reasoning=self.on_reasoning)
+        if self.signal is not None and self.signal.is_set():
+            raise DeadlineExceededError()
+        options = ChatOptions(
+            on_text=self.on_text,
+            on_reasoning=self.on_reasoning,
+            signal=self.signal,
+        )
         messages = state.messages
         answer = ""
         finish_reason = ""

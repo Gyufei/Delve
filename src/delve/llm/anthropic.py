@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from .errors import ModelError, NetworkError, to_model_error
 from .sse import parse_sse
+from ..core.deadline import DeadlineExceededError
 from ..core.types import (
     AssistantMessage,
     ChatOptions,
@@ -289,6 +290,8 @@ class AnthropicModel:
             "anthropic-version": "2023-06-01",
         }
         body = {**to_anthropic_request(request, config), "stream": True}
+        if options.signal is not None and options.signal.is_set():
+            raise DeadlineExceededError()
         timeout = options.timeout_ms / 1000 if options.timeout_ms is not None else 120
         with httpx.stream(
             "POST",
@@ -302,6 +305,8 @@ class AnthropicModel:
                 raise to_model_error(response)
             accumulator = create_anthropic_accumulator()
             for event in parse_sse(response.iter_bytes()):
+                if options.signal is not None and options.signal.is_set():
+                    raise DeadlineExceededError()
                 data = json.loads(event.data)
                 if not data.get("type") and data.get("error"):
                     error = data["error"]

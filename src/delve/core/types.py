@@ -4,6 +4,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
 
+from .deadline import Signal
 from .usage import Usage
 
 
@@ -101,6 +102,7 @@ class ChatOptions:
     on_text: Callable[[str], None] | None = None
     on_reasoning: Callable[[str], None] | None = None
     timeout_ms: int | None = None
+    signal: Signal | None = None
 
 
 class Model(Protocol):

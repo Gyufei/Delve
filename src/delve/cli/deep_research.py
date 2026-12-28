@@ -1,18 +1,26 @@
 import re
-import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+from ..core.checkpoint import Checkpoint
 from ..core.context import format_question
+from ..core.deadline import (
+    Deadline,
+    DeadlineExceededError,
+    Signal,
+    combine_signals,
+    create_deadline,
+    with_deadline,
+)
 from ..core.parallel import Rejected, map_limit
 from ..core.prompts import date_section
 from ..core.tool import Tool
 from ..core.trace import ActiveSpan, Attributes, Tracer
-from ..core.types import ChatRequest, Model, SystemMessage, UserMessage
+from ..core.types import ChatOptions, ChatRequest, Model, SystemMessage, UserMessage
 from ..core.usage import Usage, add_usage, empty_usage
 from ..llm.trace import ensure_traced_model
 from ..integrations.web import (
@@ -104,6 +112,7 @@ class DeepResearchResult:
     usage: DeepResearchUsage
     verification: ReviseResult | None = None
     trace_id: str | None = None
+    degraded: list[str] = field(default_factory=list)
 
 
 def parse_plan(question: str, text: str) -> ResearchPlan:
@@ -140,7 +149,10 @@ def format_findings_for_report(findings: list[SubagentResult]) -> str:
 
 
 def make_research_plan(
-    question: str, model: Model
+    question: str,
+    model: Model,
+    *,
+    signal: Signal | None = None,
 ) -> tuple[ResearchPlan, Usage]:
     response = model.chat(
         ChatRequest(
@@ -148,7 +160,8 @@ def make_research_plan(
                 SystemMessage(content=DEEP_PLAN_PROMPT),
                 UserMessage(content=question),
             ]
-        )
+        ),
+        ChatOptions(signal=signal) if signal is not None else None,
     )
     return parse_plan(question, response.message.content or ""), response.usage
 
@@ -158,6 +171,8 @@ def write_report(
     findings: list[SubagentResult],
     model: Model,
     now: datetime,
+    *,
+    signal: Signal | None = None,
 ) -> tuple[str, Usage]:
     content = format_question(
         [date_section(now)],
@@ -172,9 +187,75 @@ def write_report(
                 SystemMessage(content=REPORT_PROMPT),
                 UserMessage(content=content),
             ]
-        )
+        ),
+        ChatOptions(signal=signal) if signal is not None else None,
     )
     return (response.message.content or "").strip(), response.usage
+
+
+def _usage_to_dict(usage: Usage) -> dict[str, int]:
+    return {
+        "input_tokens": usage.input_tokens,
+        "cached_tokens": usage.cached_tokens,
+        "output_tokens": usage.output_tokens,
+        "reasoning_tokens": usage.reasoning_tokens,
+    }
+
+
+def _usage_from_dict(data: dict[str, Any]) -> Usage:
+    return Usage(
+        input_tokens=int(data.get("input_tokens", 0)),
+        cached_tokens=int(data.get("cached_tokens", 0)),
+        output_tokens=int(data.get("output_tokens", 0)),
+        reasoning_tokens=int(data.get("reasoning_tokens", 0)),
+    )
+
+
+def _plan_to_dict(plan: ResearchPlan) -> dict[str, Any]:
+    return {
+        "question": plan.question,
+        "subquestions": list(plan.subquestions),
+        "fallback": plan.fallback,
+    }
+
+
+def _plan_from_dict(data: dict[str, Any]) -> ResearchPlan:
+    return ResearchPlan(
+        question=str(data.get("question", "")),
+        subquestions=[str(item) for item in data.get("subquestions", [])],
+        fallback=bool(data.get("fallback", False)),
+    )
+
+
+def _subagent_to_dict(result: SubagentResult) -> dict[str, Any]:
+    return {
+        "task": {
+            "question": result.task.question,
+            "context": result.task.context,
+        },
+        "status": result.status,
+        "findings": result.findings,
+        "usage": _usage_to_dict(result.usage),
+        "steps": result.steps,
+        "tool_calls": result.tool_calls,
+        "trace_id": result.trace_id,
+    }
+
+
+def _subagent_from_dict(data: dict[str, Any]) -> SubagentResult:
+    task_data = data.get("task") or {}
+    return SubagentResult(
+        task=SubagentTask(
+            question=str(task_data.get("question", "")),
+            context=task_data.get("context"),
+        ),
+        status=data.get("status", "error"),
+        findings=str(data.get("findings", "")),
+        usage=_usage_from_dict(data.get("usage") or {}),
+        steps=int(data.get("steps", 0)),
+        tool_calls=int(data.get("tool_calls", 0)),
+        trace_id=data.get("trace_id"),
+    )
 
 
 @contextmanager
@@ -211,7 +292,16 @@ def _finish_deep_span(
         attributes["delve.research.verification_rounds"] = (
             result.verification.rounds
         )
+    attributes["delve.deep_research.degraded_count"] = len(result.degraded)
     active.set_attributes(attributes)
+    if result.degraded:
+        active.add_event(
+            "degraded",
+            {
+                "count": len(result.degraded),
+                "items": "；".join(result.degraded),
+            },
+        )
     active.add_event(
         "finished",
         {
@@ -236,8 +326,11 @@ def deep_research(
     verify_rounds: int = 1,
     on_event: Callable[[DeepResearchEvent], None] | None = None,
     now: Callable[[], datetime] | None = None,
-    signal: threading.Event | None = None,
+    signal: Signal | None = None,
     tracer: Tracer | None = None,
+    time_budget_ms: float | None = None,
+    reserve_ms: float | None = None,
+    checkpoint: Checkpoint | None = None,
 ) -> DeepResearchResult:
     if tracer is None:
         return _deep_research(
@@ -254,6 +347,9 @@ def deep_research(
             now=now,
             signal=signal,
             tracer=None,
+            time_budget_ms=time_budget_ms,
+            reserve_ms=reserve_ms,
+            checkpoint=checkpoint,
         )
     attributes: Attributes = {
         "gen_ai.operation.name": "invoke_agent",
@@ -280,6 +376,9 @@ def deep_research(
             now=now,
             signal=signal,
             tracer=tracer,
+            time_budget_ms=time_budget_ms,
+            reserve_ms=reserve_ms,
+            checkpoint=checkpoint,
         )
         _finish_deep_span(active, result)
         return result
@@ -298,12 +397,36 @@ def _deep_research(
     verify_rounds: int,
     on_event: Callable[[DeepResearchEvent], None] | None,
     now: Callable[[], datetime] | None,
-    signal: threading.Event | None,
+    signal: Signal | None,
     tracer: Tracer | None,
+    time_budget_ms: float | None,
+    reserve_ms: float | None,
+    checkpoint: Checkpoint | None,
 ) -> DeepResearchResult:
     clock = now or (lambda: datetime.now().astimezone())
-    model = ensure_traced_model(model, tracer)
-    resolved_sub_model = ensure_traced_model(sub_model or model, tracer)
+    deadline: Deadline | None = (
+        create_deadline(time_budget_ms)
+        if time_budget_ms is not None
+        else None
+    )
+    reserve = (
+        float(reserve_ms)
+        if reserve_ms is not None
+        else (time_budget_ms * 0.4 if time_budget_ms is not None else 0.0)
+    )
+    user_signal = signal
+    overall_signal = (
+        combine_signals(user_signal, deadline)
+        if deadline is not None
+        else user_signal
+    )
+    base_model = ensure_traced_model(model, tracer)
+    resolved_sub_model = ensure_traced_model(sub_model or base_model, tracer)
+    model_for_calls = (
+        with_deadline(base_model, deadline)
+        if deadline is not None
+        else base_model
+    )
     usage = DeepResearchUsage(
         plan=empty_usage(),
         subagents=empty_usage(),
@@ -311,6 +434,7 @@ def _deep_research(
         verify=empty_usage(),
         total=empty_usage(),
     )
+    degraded: list[str] = []
 
     def emit(event: DeepResearchEvent) -> None:
         if on_event is not None:
@@ -322,51 +446,78 @@ def _deep_research(
             total = add_usage(total, part)
         usage.total = total
 
-    with _span(
-        tracer,
-        "deep_research.plan",
-        {"delve.deep_research.question_chars": len(question)},
-    ) as active:
-        plan, plan_usage = make_research_plan(question, model)
-        usage.plan = plan_usage
-        if active is not None:
-            active.set_attributes(
-                {
-                    "delve.plan.fallback": plan.fallback,
-                    "delve.plan.subquestion_count": len(plan.subquestions),
-                    "delve.plan.usage.input_tokens": plan_usage.input_tokens,
-                    "delve.plan.usage.output_tokens": plan_usage.output_tokens,
-                }
-            )
-            active.mark_ok()
-    emit(DeepResearchEvent(type="plan", plan=plan))
+    def saved(key: str, fn: Callable[[], Any]) -> Any:
+        if checkpoint is not None:
+            return checkpoint.step(key, fn)
+        return fn()
 
-    if review is not None:
+    def compute_plan() -> dict[str, Any]:
         with _span(
             tracer,
-            "deep_research.review",
-            {
-                "delve.review.plan_subquestions": len(plan.subquestions),
-                "delve.review.fallback": plan.fallback,
-            },
+            "deep_research.plan",
+            {"delve.deep_research.question_chars": len(question)},
         ) as active:
-            plan_review = review(plan)
-            subquestions = apply_review(plan, plan_review)
+            plan_value, plan_usage = make_research_plan(
+                question, model_for_calls, signal=overall_signal
+            )
             if active is not None:
                 active.set_attributes(
                     {
-                        "delve.review.action": plan_review.action,
-                        "delve.review.subquestion_count": (
-                            len(subquestions) if subquestions is not None else 0
+                        "delve.plan.fallback": plan_value.fallback,
+                        "delve.plan.subquestion_count": len(
+                            plan_value.subquestions
                         ),
+                        "delve.plan.usage.input_tokens": plan_usage.input_tokens,
+                        "delve.plan.usage.output_tokens": plan_usage.output_tokens,
                     }
                 )
-                active.add_event(
-                    "reviewed", {"action": plan_review.action}
-                )
                 active.mark_ok()
+            return {
+                "plan": _plan_to_dict(plan_value),
+                "usage": _usage_to_dict(plan_usage),
+            }
+
+    plan_data = saved("plan", compute_plan)
+    plan = _plan_from_dict(plan_data["plan"])
+    usage.plan = _usage_from_dict(plan_data["usage"])
+    emit(DeepResearchEvent(type="plan", plan=plan))
+
+    cached_subquestions = (
+        checkpoint.get("subquestions") if checkpoint is not None else None
+    )
+    if cached_subquestions is not None:
+        subquestions = list(cached_subquestions)
     else:
-        subquestions = plan.subquestions
+        if review is not None:
+            with _span(
+                tracer,
+                "deep_research.review",
+                {
+                    "delve.review.plan_subquestions": len(plan.subquestions),
+                    "delve.review.fallback": plan.fallback,
+                },
+            ) as active:
+                plan_review = review(plan)
+                subquestions = apply_review(plan, plan_review)
+                if active is not None:
+                    active.set_attributes(
+                        {
+                            "delve.review.action": plan_review.action,
+                            "delve.review.subquestion_count": (
+                                len(subquestions)
+                                if subquestions is not None
+                                else 0
+                            ),
+                        }
+                    )
+                    active.add_event(
+                        "reviewed", {"action": plan_review.action}
+                    )
+                    active.mark_ok()
+        else:
+            subquestions = plan.subquestions
+        if subquestions is not None and checkpoint is not None:
+            checkpoint.set("subquestions", subquestions)
 
     if subquestions is None:
         update_total()
@@ -379,6 +530,7 @@ def _deep_research(
             text="",
             citations=CitationReport(ok=True, cited=[], problems=[]),
             usage=usage,
+            degraded=degraded,
         )
     emit(
         DeepResearchEvent(type="investigate", subquestions=subquestions)
@@ -386,12 +538,30 @@ def _deep_research(
 
     context = f"这是研究「{question}」的一部分"
     allowed_tools = subagent_tools(tools)
+    investigate_deadline = (
+        deadline.within(deadline.remaining() - reserve)
+        if deadline is not None
+        else None
+    )
+    investigate_signal = combine_signals(
+        overall_signal, investigate_deadline
+    )
+    investigate_model = (
+        with_deadline(resolved_sub_model, investigate_deadline)
+        if investigate_deadline is not None
+        else resolved_sub_model
+    )
 
     def investigate(subquestion: str, index: int) -> SubagentResult:
+        key = f"subagent:{index}:{subquestion}"
+        if checkpoint is not None:
+            cached = checkpoint.get(key)
+            if cached is not None:
+                return _subagent_from_dict(cached)
         result = run_subagent(
             SubagentTask(question=subquestion, context=context),
             SubagentOptions(
-                model=resolved_sub_model,
+                model=investigate_model,
                 tools=allowed_tools,
                 max_steps=subagent_steps,
                 tracer=tracer,
@@ -399,8 +569,11 @@ def _deep_research(
                     "delve.subagent.index": index + 1,
                     "delve.deep_research.subquestion_index": index + 1,
                 },
+                signal=investigate_signal,
             ),
         )
+        if checkpoint is not None and result.status != "error":
+            checkpoint.set(key, _subagent_to_dict(result))
         emit(
             DeepResearchEvent(
                 type="subagent", index=index, result=result
@@ -416,24 +589,43 @@ def _deep_research(
             "delve.investigate.concurrency": concurrency,
         },
     ) as active:
-        settled = map_limit(subquestions, concurrency, investigate, signal)
+        settled = map_limit(
+            subquestions, concurrency, investigate, investigate_signal
+        )
+        timed_out = (
+            investigate_signal is not None
+            and investigate_signal.is_set()
+            and not (
+                user_signal is not None and user_signal.is_set()
+            )
+        )
         findings: list[SubagentResult] = []
         for index, item in enumerate(settled):
             if isinstance(item, Rejected):
-                findings.append(
-                    SubagentResult(
-                        task=SubagentTask(
-                            question=subquestions[index], context=context
-                        ),
-                        status="error",
-                        findings="（没有执行）",
-                        usage=empty_usage(),
-                        steps=0,
-                        tool_calls=0,
-                    )
+                result = SubagentResult(
+                    task=SubagentTask(
+                        question=subquestions[index], context=context
+                    ),
+                    status="error",
+                    findings="（没有执行）",
+                    usage=empty_usage(),
+                    steps=0,
+                    tool_calls=0,
                 )
             else:
-                findings.append(item.value)
+                result = item.value
+            if timed_out and result.status == "error":
+                result = SubagentResult(
+                    task=result.task,
+                    status=result.status,
+                    findings="（时间预算用完了，没有查完）",
+                    usage=result.usage,
+                    steps=result.steps,
+                    tool_calls=result.tool_calls,
+                    trace_id=result.trace_id,
+                )
+                degraded.append(f"子问题 {index + 1} 超时，没有查完")
+            findings.append(result)
         usage.subagents = subagent_usage(findings)
         if active is not None:
             completed = sum(
@@ -454,49 +646,78 @@ def _deep_research(
             active.mark_ok()
 
     emit(DeepResearchEvent(type="report"))
-    with _span(
-        tracer,
-        "deep_research.report",
-        {
-            "delve.report.finding_count": len(findings),
-            "delve.report.findings_chars": sum(
-                len(item.findings) for item in findings
-            ),
-        },
-    ) as active:
-        report, report_usage = write_report(
-            question, findings, model, clock()
-        )
-        usage.report = report_usage
-        if active is not None:
-            active.set_attributes(
-                {
-                    "delve.report.report_chars": len(report),
-                    "gen_ai.usage.input_tokens": (
-                        report_usage.input_tokens
-                    ),
-                    "gen_ai.usage.output_tokens": (
-                        report_usage.output_tokens
-                    ),
-                }
+
+    def compute_report() -> dict[str, Any]:
+        with _span(
+            tracer,
+            "deep_research.report",
+            {
+                "delve.report.finding_count": len(findings),
+                "delve.report.findings_chars": sum(
+                    len(item.findings) for item in findings
+                ),
+            },
+        ) as active:
+            report_value, report_usage = write_report(
+                question,
+                findings,
+                model_for_calls,
+                clock(),
+                signal=overall_signal,
             )
-            active.mark_ok()
+            if active is not None:
+                active.set_attributes(
+                    {
+                        "delve.report.report_chars": len(report_value),
+                        "gen_ai.usage.input_tokens": (
+                            report_usage.input_tokens
+                        ),
+                        "gen_ai.usage.output_tokens": (
+                            report_usage.output_tokens
+                        ),
+                    }
+                )
+                active.mark_ok()
+            return {
+                "report": report_value,
+                "usage": _usage_to_dict(report_usage),
+            }
+
+    report_data = saved("report", compute_report)
+    report = str(report_data["report"])
+    usage.report = _usage_from_dict(report_data["usage"])
 
     verification: ReviseResult | None = None
-    if verify_rounds > 0:
-        verification = revise_until_supported(
-            question,
-            report,
-            sources,
-            model=model,
-            max_rounds=verify_rounds,
-            signal=signal,
-            tracer=tracer,
-            trace_name="deep_research.verify",
-        )
-        usage.verify = verification.usage
-        report = verification.answer
-        emit(DeepResearchEvent(type="verify", result=verification))
+    time_for_verify = not (
+        deadline is not None and deadline.remaining() < reserve / 2
+    )
+    if not time_for_verify:
+        degraded.append("时间不够，跳过了核查")
+    if time_for_verify and verify_rounds > 0:
+        try:
+            verification = revise_until_supported(
+                question,
+                report,
+                sources,
+                model=model_for_calls,
+                max_rounds=verify_rounds,
+                signal=overall_signal,
+                tracer=tracer,
+                trace_name="deep_research.verify",
+            )
+        except Exception as error:
+            deadline_hit = deadline is not None and deadline.expired()
+            user_cancelled = (
+                user_signal is not None and user_signal.is_set()
+            )
+            if not deadline_hit or user_cancelled:
+                raise
+            verification = None
+            degraded.append("核查超时，报告没有核查完")
+        else:
+            usage.verify = verification.usage
+            report = verification.answer
+            emit(DeepResearchEvent(type="verify", result=verification))
 
     with _span(
         tracer,
@@ -524,8 +745,8 @@ def _deep_research(
         citations=citations,
         verification=verification,
         usage=usage,
+        degraded=degraded,
     )
-
 
 def save_report(
     workspace: str | Path,
