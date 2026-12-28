@@ -19,6 +19,7 @@ from .context import (
 from .permissions import PermissionPolicy
 from .prompts import SYSTEM_PROMPT
 from .tool import ApprovalRequest, Tool, ToolResult, to_tool_definition
+from .trace import ActiveSpan, Attributes, Tracer
 from .types import Message, Model, ToolCall
 from .usage import Usage, add_usage, empty_usage
 
@@ -71,9 +72,11 @@ class Session:
         budget: ContextBudget | None = None,
         compact: CompactConfig | None = None,
         restore: SessionRestore | None = None,
+        tracer: Tracer | None = None,
     ) -> None:
         self.model = model
         self.tools = tools
+        self.tracer = tracer
         self.max_steps = max_steps
         self.system_prompt = system_prompt
         self.budget = budget
@@ -111,6 +114,48 @@ class Session:
         return self._last_context
 
     def compact(self, *, force: bool = False) -> CompactInfo | None:
+        if self.tracer is None:
+            return self._compact(force=force)
+        config = self._compact_config
+        attributes: Attributes = {
+            "delve.compact.force": force,
+            "delve.compact.messages": len(self._messages),
+        }
+        if config is not None:
+            attributes["delve.compact.threshold_tokens"] = config.threshold_tokens
+            attributes["delve.compact.keep_recent_turns"] = config.keep_recent_turns
+        with self.tracer.span("session.compact", attributes) as active:
+            info = self._compact(force=force)
+            self._finish_compact_span(active, info)
+            return info
+
+    def _finish_compact_span(
+        self, active: ActiveSpan, info: CompactInfo | None
+    ) -> None:
+        if info is None:
+            active.set_attributes({"delve.compact.skipped": True})
+            active.mark_ok()
+            return
+        active.set_attributes(
+            {
+                "delve.compact.kind": info.kind,
+                "delve.compact.before_tokens": info.before,
+                "delve.compact.after_tokens": info.after,
+                "delve.compact.pruned_outputs": info.pruned,
+                "delve.compact.compacted_turns": info.compacted_turns,
+            }
+        )
+        active.add_event(
+            "compacted",
+            {
+                "kind": info.kind,
+                "before": info.before,
+                "after": info.after,
+            },
+        )
+        active.mark_ok()
+
+    def _compact(self, *, force: bool) -> CompactInfo | None:
         config = self._compact_config
         threshold = config.threshold_tokens if config is not None else 0
         keep_recent = config.keep_recent_turns if config is not None else 2
@@ -149,8 +194,7 @@ class Session:
             compacted_turns=compacted_turns,
         )
 
-    def send(self, text: str, options: TurnOptions | None = None) -> AgentResult:
-        turn = options or TurnOptions()
+    def _send(self, text: str, turn: TurnOptions) -> AgentResult:
         if self._compact_config is not None:
             info = self.compact()
             if info is not None and turn.on_compact is not None:
@@ -172,6 +216,19 @@ class Session:
             question = built.question
             history = built.history
             report = built.report
+            if self.tracer is not None:
+                self.tracer.set_attributes(
+                    {
+                        "delve.context.system_tokens": report.system,
+                        "delve.context.tools_tokens": report.tools,
+                        "delve.context.history_tokens": report.history,
+                        "delve.context.dynamic_tokens": report.dynamic,
+                        "delve.context.question_tokens": report.question,
+                        "delve.context.total_tokens": report.total,
+                        "delve.context.limit_tokens": report.limit,
+                        "delve.context.dropped_turns": report.dropped_turns,
+                    }
+                )
 
         def on_usage(call_usage: Usage) -> None:
             self._usage = add_usage(self._usage, call_usage)
@@ -192,11 +249,58 @@ class Session:
             policy=turn.policy,
             grants=turn.grants,
             ask=turn.ask,
+            tracer=self.tracer,
+            trace_name=None,
         ).run(question)
         self._messages = result.messages
         self._turns += 1
         self._last_context = report
         return result
+
+    def _finish_send_span(
+        self, active: ActiveSpan, result: AgentResult
+    ) -> None:
+        attributes: Attributes = {
+            "delve.session.turn": self._turns,
+            "delve.agent.outcome": result.outcome,
+            "delve.agent.steps": result.steps,
+            "delve.agent.finish_reason": result.finish_reason,
+            "delve.history.messages": len(self._messages),
+            "gen_ai.usage.input_tokens": result.usage.input_tokens,
+            "gen_ai.usage.output_tokens": result.usage.output_tokens,
+            "delve.usage.cached_tokens": result.usage.cached_tokens,
+            "delve.usage.reasoning_tokens": result.usage.reasoning_tokens,
+        }
+        if result.code:
+            attributes["delve.agent.code"] = result.code
+        active.set_attributes(attributes)
+        if result.outcome == "paused":
+            active.add_event("paused", {"steps": result.steps})
+        elif result.outcome == "ok":
+            active.mark_ok()
+        else:
+            active.mark_error(
+                result.code or result.outcome,
+                error_type=result.code or result.outcome,
+            )
+        result.trace_id = active.span.trace_id
+
+    def send(self, text: str, options: TurnOptions | None = None) -> AgentResult:
+        turn = options or TurnOptions()
+        if self.tracer is None:
+            return self._send(text, turn)
+        attributes: Attributes = {
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.agent.name": "chat",
+            "delve.session.turn": self._turns + 1,
+            "delve.history.messages": len(self._messages),
+        }
+        with self.tracer.span(
+            "invoke_agent chat", attributes
+        ) as active:
+            result = self._send(text, turn)
+            self._finish_send_span(active, result)
+            return result
 
     def clear(self) -> None:
         self._messages = []

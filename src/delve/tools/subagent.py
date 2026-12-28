@@ -9,6 +9,7 @@ from ..core.parallel import Rejected, map_limit
 from ..core.prompts import SUBAGENT_PROMPT
 from ..core.text import truncate
 from ..core.tool import Tool, ToolContext, define_tool
+from ..core.trace import ActiveSpan, Attributes, Tracer
 from ..core.types import Model
 from ..core.usage import Usage, add_usage, empty_usage
 
@@ -55,6 +56,7 @@ class SubagentResult:
     usage: Usage
     steps: int
     tool_calls: int
+    trace_id: str | None = None
 
 
 @dataclass
@@ -63,6 +65,8 @@ class SubagentOptions:
     tools: list[Tool]
     max_steps: int = 8
     max_chars: int = 1500
+    tracer: Tracer | None = None
+    trace_attributes: Attributes | None = None
 
 
 @dataclass
@@ -88,51 +92,109 @@ def subagent_prompt(task: SubagentTask) -> str:
     return f"子问题：{task.question}"
 
 
-def run_subagent(task: SubagentTask, options: SubagentOptions) -> SubagentResult:
+def _finish_subagent_span(
+    active: ActiveSpan, result: SubagentResult
+) -> None:
+    active.set_attributes(
+        {
+            "delve.subagent.status": result.status,
+            "delve.agent.steps": result.steps,
+            "delve.subagent.tool_calls": result.tool_calls,
+            "delve.subagent.findings_chars": len(result.findings),
+            "gen_ai.usage.input_tokens": result.usage.input_tokens,
+            "gen_ai.usage.output_tokens": result.usage.output_tokens,
+            "delve.usage.cached_tokens": result.usage.cached_tokens,
+            "delve.usage.reasoning_tokens": result.usage.reasoning_tokens,
+        }
+    )
+    if result.status == "completed":
+        active.mark_ok()
+    else:
+        active.mark_error(result.status, error_type=result.status)
+    result.trace_id = active.span.trace_id
+
+
+def _execute_subagent(
+    task: SubagentTask, options: SubagentOptions
+) -> SubagentResult:
     tool_calls = 0
 
     def on_tool_call(_call: Any, _result: Any) -> None:
         nonlocal tool_calls
         tool_calls += 1
 
-    try:
-        result = Agent(
-            options.model,
-            options.tools,
-            system_prompt=SUBAGENT_PROMPT,
-            max_steps=options.max_steps,
-            on_tool_call=on_tool_call,
-        ).run(subagent_prompt(task))
-        status: SubagentStatus = (
-            "completed"
-            if result.outcome == "ok"
-            else (result.code or "unexpected_finish")
+    result = Agent(
+        options.model,
+        options.tools,
+        system_prompt=SUBAGENT_PROMPT,
+        max_steps=options.max_steps,
+        on_tool_call=on_tool_call,
+        tracer=options.tracer,
+        trace_name=None,
+    ).run(subagent_prompt(task))
+    status: SubagentStatus = (
+        "completed"
+        if result.outcome == "ok"
+        else (result.code or "unexpected_finish")
+    )
+    findings = result.answer.strip()
+    if result.outcome != "ok":
+        reason = describe_status(result)
+        findings = (
+            f"{findings}\n（没有查完：{reason}）"
+            if findings
+            else f"（没有查完：{reason}）"
         )
-        findings = result.answer.strip()
-        if result.outcome != "ok":
-            reason = describe_status(result)
-            findings = (
-                f"{findings}\n（没有查完：{reason}）"
-                if findings
-                else f"（没有查完：{reason}）"
+    return SubagentResult(
+        task=task,
+        status=status,
+        findings=truncate(findings, options.max_chars),
+        usage=result.usage,
+        steps=result.steps,
+        tool_calls=tool_calls,
+    )
+
+
+def run_subagent(task: SubagentTask, options: SubagentOptions) -> SubagentResult:
+    if options.tracer is None:
+        try:
+            return _execute_subagent(task, options)
+        except Exception as error:
+            return SubagentResult(
+                task=task,
+                status="error",
+                findings=f"（出错了：{error}）",
+                usage=empty_usage(),
+                steps=0,
+                tool_calls=0,
             )
-        return SubagentResult(
-            task=task,
-            status=status,
-            findings=truncate(findings, options.max_chars),
-            usage=result.usage,
-            steps=result.steps,
-            tool_calls=tool_calls,
-        )
-    except Exception as error:
-        return SubagentResult(
-            task=task,
-            status="error",
-            findings=f"（出错了：{error}）",
-            usage=empty_usage(),
-            steps=0,
-            tool_calls=0,
-        )
+    attributes: Attributes = {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": "subagent",
+        "research.subquestion": task.question,
+        "delve.subagent.context_chars": len(task.context or ""),
+    }
+    if options.trace_attributes:
+        attributes.update(options.trace_attributes)
+    with options.tracer.span(
+        "invoke_agent subagent", attributes
+    ) as active:
+        try:
+            result = _execute_subagent(task, options)
+        except Exception as error:
+            result = SubagentResult(
+                task=task,
+                status="error",
+                findings=f"（出错了：{error}）",
+                usage=empty_usage(),
+                steps=0,
+                tool_calls=0,
+            )
+            _finish_subagent_span(active, result)
+            active.add_event("exception", {"message": str(error)[:300]})
+            return result
+        _finish_subagent_span(active, result)
+        return result
 
 
 def format_findings(results: list[SubagentResult]) -> str:
@@ -209,6 +271,12 @@ def create_delegate_tool(options: DelegateOptions) -> DelegateTool:
                 options.on_subagent(
                     SubagentEvent(type="start", index=index, task=task)
                 )
+            trace_attributes: Attributes = {
+                "delve.subagent.index": index + 1,
+                "delve.subagent.batch_size": len(tasks),
+            }
+            if options.trace_attributes:
+                trace_attributes.update(options.trace_attributes)
             result = run_subagent(
                 task,
                 SubagentOptions(
@@ -216,6 +284,8 @@ def create_delegate_tool(options: DelegateOptions) -> DelegateTool:
                     tools=options.tools,
                     max_steps=options.max_steps,
                     max_chars=options.max_chars,
+                    tracer=options.tracer,
+                    trace_attributes=trace_attributes,
                 ),
             )
             if options.on_subagent is not None:

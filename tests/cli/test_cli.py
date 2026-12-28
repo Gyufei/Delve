@@ -65,7 +65,7 @@ def test_tool_calls_are_displayed(workspace, mock_llm):
 
 def test_help_and_unknown_command(workspace, mock_llm):
     text, _ = run_cli_text(["/help", "/foo", "/exit"], workspace)
-    for command in ["/model", "/cost", "/plan", "/clear", "/verify", "/exit"]:
+    for command in ["/model", "/cost", "/plan", "/clear", "/verify", "/deep", "/exit"]:
         assert command in text
     assert "不认识的命令" in text
     assert mock_llm.requests == []

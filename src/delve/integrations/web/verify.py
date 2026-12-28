@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from ...core.parallel import Rejected, map_limit
+from ...core.trace import ActiveSpan, Attributes, Tracer
 from ...core.types import ChatRequest, Model, SystemMessage, UserMessage
 from ...core.usage import Usage, add_usage, empty_usage
 from .references import cited_ids, split_sentences
@@ -221,6 +222,58 @@ def judge_claim(
     )
 
 
+def _claim_check(
+    claim: Claim,
+    sources: SourceRegistry,
+    model: Model,
+    max_chars: int,
+) -> tuple[ClaimCheck, Usage | None]:
+    readable: list[Source] = []
+    for source_id in claim.ids:
+        source = sources.get(source_id)
+        if source is not None and source.content:
+            readable.append(source)
+    if not readable:
+        return (
+            ClaimCheck(
+                claim=claim,
+                verdict="unverifiable",
+                reason="引用的来源没有可以对照的内容",
+                method="none",
+            ),
+            None,
+        )
+    missing = missing_numbers(claim, readable)
+    if missing:
+        return (
+            ClaimCheck(
+                claim=claim,
+                verdict="unsupported",
+                reason=f"来源里没有这些数字：{'、'.join(missing)}",
+                method="numbers",
+            ),
+            None,
+        )
+    result = judge_claim(claim, readable, model, max_chars=max_chars)
+    return result.check, result.usage
+
+
+def _finish_claim_span(active: ActiveSpan, check: ClaimCheck) -> None:
+    active.set_attributes(
+        {
+            "delve.verify.verdict": check.verdict,
+            "delve.verify.method": check.method,
+            "delve.verify.has_quote": bool(check.quote),
+        }
+    )
+    if check.verdict == "unsupported":
+        active.add_event(
+            "unsupported",
+            {"reason": check.reason[:300], "method": check.method},
+        )
+    active.mark_ok()
+
+
 def verify_citations(
     answer: str,
     sources: SourceRegistry,
@@ -229,42 +282,76 @@ def verify_citations(
     concurrency: int = 3,
     max_chars: int = 4000,
     signal: threading.Event | None = None,
+    tracer: Tracer | None = None,
+    trace_name: str = "verify_citations",
 ) -> VerificationReport:
     claims = extract_claims(answer)
-
-    def check_one(
-        claim: Claim, _index: int
-    ) -> tuple[ClaimCheck, Usage | None]:
-        readable: list[Source] = []
-        for source_id in claim.ids:
-            source = sources.get(source_id)
-            if source is not None and source.content:
-                readable.append(source)
-        if not readable:
-            return (
-                ClaimCheck(
-                    claim=claim,
-                    verdict="unverifiable",
-                    reason="引用的来源没有可以对照的内容",
-                    method="none",
-                ),
-                None,
-            )
-        missing = missing_numbers(claim, readable)
-        if missing:
-            return (
-                ClaimCheck(
-                    claim=claim,
-                    verdict="unsupported",
-                    reason=f"来源里没有这些数字：{'、'.join(missing)}",
-                    method="numbers",
-                ),
-                None,
-            )
-        result = judge_claim(
-            claim, readable, model, max_chars=max_chars
+    attributes: Attributes = {
+        "delve.verify.claim_count": len(claims),
+        "delve.verify.concurrency": concurrency,
+        "delve.verify.answer_chars": len(answer),
+        "gen_ai.operation.name": "verify_citations",
+    }
+    if tracer is None:
+        return _verify_citations(
+            claims,
+            sources,
+            model=model,
+            concurrency=concurrency,
+            max_chars=max_chars,
+            signal=signal,
+            tracer=None,
         )
-        return result.check, result.usage
+    with tracer.span(trace_name, attributes) as active:
+        report = _verify_citations(
+            claims,
+            sources,
+            model=model,
+            concurrency=concurrency,
+            max_chars=max_chars,
+            signal=signal,
+            tracer=tracer,
+        )
+        active.set_attributes(
+            {
+                "delve.verify.problem_count": len(report.problems),
+                "delve.verify.ok": report.ok,
+                "gen_ai.usage.input_tokens": report.usage.input_tokens,
+                "gen_ai.usage.output_tokens": report.usage.output_tokens,
+            }
+        )
+        active.mark_ok()
+        return report
+
+
+def _verify_citations(
+    claims: list[Claim],
+    sources: SourceRegistry,
+    *,
+    model: Model,
+    concurrency: int,
+    max_chars: int,
+    signal: threading.Event | None,
+    tracer: Tracer | None,
+) -> VerificationReport:
+    def check_one(
+        claim: Claim, index: int
+    ) -> tuple[ClaimCheck, Usage | None]:
+        if tracer is None:
+            return _claim_check(claim, sources, model, max_chars)
+        attributes: Attributes = {
+            "delve.verify.claim_index": index + 1,
+            "delve.verify.cited_ids": ",".join(str(item) for item in claim.ids),
+            "delve.verify.sentence_chars": len(claim.sentence),
+        }
+        with tracer.span(
+            f"verify_claim {index + 1}", attributes
+        ) as active:
+            check, check_usage = _claim_check(
+                claim, sources, model, max_chars
+            )
+            _finish_claim_span(active, check)
+            return check, check_usage
 
     settled = map_limit(claims, concurrency, check_one, signal)
     usage = empty_usage()
@@ -359,6 +446,71 @@ def revise_until_supported(
     concurrency: int = 3,
     max_chars: int = 4000,
     signal: threading.Event | None = None,
+    tracer: Tracer | None = None,
+    trace_name: str = "research.verify",
+) -> ReviseResult:
+    if tracer is None:
+        return _revise_until_supported(
+            question,
+            answer,
+            sources,
+            model=model,
+            judge=judge,
+            max_rounds=max_rounds,
+            concurrency=concurrency,
+            max_chars=max_chars,
+            signal=signal,
+            tracer=None,
+        )
+    attributes: Attributes = {
+        "gen_ai.operation.name": "revise_until_supported",
+        "delve.verify.max_rounds": max_rounds,
+        "delve.verify.answer_chars": len(answer),
+    }
+    with tracer.span(trace_name, attributes) as active:
+        result = _revise_until_supported(
+            question,
+            answer,
+            sources,
+            model=model,
+            judge=judge,
+            max_rounds=max_rounds,
+            concurrency=concurrency,
+            max_chars=max_chars,
+            signal=signal,
+            tracer=tracer,
+        )
+        active.set_attributes(
+            {
+                "delve.verify.rounds": result.rounds,
+                "delve.verify.stopped": result.stopped,
+                "delve.verify.final_answer_chars": len(result.answer),
+                "delve.verify.round_count": len(result.reports),
+                "delve.verify.problem_count": (
+                    len(result.reports[-1].problems)
+                    if result.reports
+                    else 0
+                ),
+                "gen_ai.usage.input_tokens": result.usage.input_tokens,
+                "gen_ai.usage.output_tokens": result.usage.output_tokens,
+            }
+        )
+        active.mark_ok()
+        return result
+
+
+def _revise_until_supported(
+    question: str,
+    answer: str,
+    sources: SourceRegistry,
+    *,
+    model: Model,
+    judge: Model | None,
+    max_rounds: int,
+    concurrency: int,
+    max_chars: int,
+    signal: threading.Event | None,
+    tracer: Tracer | None,
 ) -> ReviseResult:
     judge_model = judge or model
     reports: list[VerificationReport] = []
@@ -375,9 +527,19 @@ def revise_until_supported(
             concurrency=concurrency,
             max_chars=max_chars,
             signal=signal,
+            tracer=tracer,
         )
         reports.append(report)
         usage = add_usage(usage, report.usage)
+        if tracer is not None:
+            tracer.add_event(
+                "verify_round",
+                {
+                    "round": len(reports),
+                    "problems": len(report.problems),
+                    "ok": report.ok,
+                },
+            )
         if len(report.problems) >= best_problems:
             stopped = "no_improvement"
             break
@@ -389,20 +551,46 @@ def revise_until_supported(
         if len(reports) > max_rounds:
             stopped = "max_rounds"
             break
-        revised = model.chat(
-            ChatRequest(
-                messages=[
-                    SystemMessage(content=REVISE_PROMPT),
-                    UserMessage(
-                        content=describe_problems(
-                            question, current, report, sources
-                        )
-                    ),
-                ]
+        prompt = describe_problems(question, current, report, sources)
+        if tracer is None:
+            revised = model.chat(
+                ChatRequest(
+                    messages=[
+                        SystemMessage(content=REVISE_PROMPT),
+                        UserMessage(content=prompt),
+                    ]
+                )
             )
-        )
-        usage = add_usage(usage, revised.usage)
-        current = revised.message.content or ""
+            revise_usage = revised.usage
+            revised_text = revised.message.content or ""
+        else:
+            with tracer.span(
+                "revise_answer",
+                {
+                    "delve.verify.round": len(reports),
+                    "delve.verify.prompt_chars": len(prompt),
+                },
+            ) as active:
+                revised = model.chat(
+                    ChatRequest(
+                        messages=[
+                            SystemMessage(content=REVISE_PROMPT),
+                            UserMessage(content=prompt),
+                        ]
+                    )
+                )
+                revise_usage = revised.usage
+                revised_text = revised.message.content or ""
+                active.set_attributes(
+                    {
+                        "delve.verify.revised_chars": len(revised_text),
+                        "gen_ai.usage.input_tokens": revise_usage.input_tokens,
+                        "gen_ai.usage.output_tokens": revise_usage.output_tokens,
+                    }
+                )
+                active.mark_ok()
+        usage = add_usage(usage, revise_usage)
+        current = revised_text
     return ReviseResult(
         answer=best_answer,
         reports=reports,

@@ -1,3 +1,5 @@
+import json
+
 from delve.core.tool import ToolContext, run_tool_call
 from delve.tools.plan import (
     MAX_PLAN_STEPS,
@@ -5,6 +7,7 @@ from delve.tools.plan import (
     create_plan_board,
     create_plan_tool,
     format_plan,
+    parse_steps,
     validate_plan,
 )
 from tests.helpers.fake_model import make_tool_call
@@ -58,6 +61,20 @@ def test_validate_plan_reports_content_failure_and_parallel_active_steps():
         "第 1 步没有写要做什么",
         "第 2 步失败了，要在 note 里写明原因",
         "同时只能有一步在进行，现在有 2 步是 in_progress",
+    ]
+
+
+def test_parse_steps_handles_json_fences_and_limits():
+    assert parse_steps('```json\n{"steps": [" 查性能 ", "", "查迁移"]}\n```') == [
+        "查性能",
+        "查迁移",
+    ]
+    assert parse_steps("不是 JSON") is None
+    assert parse_steps('{"steps": [1, 2]}') is None
+    assert parse_steps('{"steps": "查性能"}') is None
+    many = {"steps": [f"子问题 {index}" for index in range(8)]}
+    assert parse_steps(json.dumps(many), 5) == [
+        f"子问题 {index}" for index in range(5)
     ]
 
 

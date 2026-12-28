@@ -22,6 +22,7 @@ HELP = """命令：
   /sessions                  列出保存的会话
   /resume <id>               恢复一个保存的会话
   /research [--subagents] <问题>  执行一次研究，查资料并检查引用；加 --subagents 派出子 Agent 并行调研
+  /deep <问题>               深度研究：先确认计划，再并行调研、写报告、核查
   /verify                    核查上一个回答的引用是不是出自来源
   /sources                   列出这次会话里搜到、读过的网页和文档
   /plan                      查看当前的研究计划
@@ -55,6 +56,7 @@ class CommandHandler:
         resume_session: Callable[[str, Model], Session] | None = None,
         current_session_id: Callable[[], str] | None = None,
         research: Callable[[str], None] | None = None,
+        deep: Callable[[str], None] | None = None,
         verify: Callable[[], None] | None = None,
         policy: PermissionPolicy | None = None,
         grants: set[str] | None = None,
@@ -74,6 +76,7 @@ class CommandHandler:
         self._resume_session = resume_session
         self._current_session_id = current_session_id
         self._research = research
+        self._deep = deep
         self._verify = verify
         self.policy = policy if policy is not None else PermissionPolicy()
         self.grants = grants if grants is not None else set()
@@ -186,6 +189,18 @@ class CommandHandler:
                 write("研究功能没有配置\n")
                 return None
             self._research(question)
+            return None
+        if command == "/deep":
+            question = (
+                text.split(None, 1)[1].strip() if len(parts) > 1 else ""
+            )
+            if not question:
+                write("用法：/deep <问题>\n")
+                return None
+            if self._deep is None:
+                write("深度研究功能没有配置\n")
+                return None
+            self._deep(question)
             return None
         if command == "/verify":
             if self._verify is None:

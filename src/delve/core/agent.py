@@ -14,9 +14,11 @@ from .tool import (
     ToolContext,
     ToolResult,
     execute_tool,
+    execute_traced_tool,
     run_tool_calls,
     to_tool_definition,
 )
+from .trace import ActiveSpan, Attributes, Tracer
 from .types import (
     AssistantMessage,
     ChatOptions,
@@ -82,6 +84,7 @@ class AgentResult:
     usage: Usage
     messages: list[Message]
     paused: PausedRun | None = None
+    trace_id: str | None = None
 
 
 @dataclass
@@ -151,6 +154,9 @@ class Agent:
         grants: set[str] | None = None,
         pausable: bool = False,
         ask: Callable[[str, list[str] | None], str] | None = None,
+        tracer: Tracer | None = None,
+        trace_name: str | None = "agent",
+        trace_attributes: Attributes | None = None,
     ) -> None:
         self.model = model
         self.tools = tools
@@ -168,6 +174,9 @@ class Agent:
         self.grants = grants
         self.pausable = pausable
         self.ask = ask
+        self.tracer = tracer
+        self.trace_name = trace_name
+        self.trace_attributes = trace_attributes
 
     def _tool_context(self) -> ToolContext:
         return ToolContext(
@@ -176,7 +185,56 @@ class Agent:
             grants=self.grants,
             pausable=self.pausable,
             ask=self.ask,
+            tracer=self.tracer,
         )
+
+    def _finish_span(self, active: ActiveSpan, result: AgentResult) -> None:
+        attributes: Attributes = {
+            "gen_ai.operation.name": "invoke_agent",
+            "delve.agent.outcome": result.outcome,
+            "delve.agent.steps": result.steps,
+            "delve.agent.finish_reason": result.finish_reason,
+            "gen_ai.usage.input_tokens": result.usage.input_tokens,
+            "gen_ai.usage.output_tokens": result.usage.output_tokens,
+            "delve.usage.cached_tokens": result.usage.cached_tokens,
+            "delve.usage.reasoning_tokens": result.usage.reasoning_tokens,
+        }
+        if result.code:
+            attributes["delve.agent.code"] = result.code
+        active.set_attributes(attributes)
+        if result.outcome == "paused":
+            active.add_event("paused", {"steps": result.steps})
+        elif result.outcome == "ok":
+            active.mark_ok()
+        else:
+            active.mark_error(
+                result.code or result.outcome,
+                error_type=result.code or result.outcome,
+            )
+        result.trace_id = active.span.trace_id
+
+    def _run_traced[**P, R: AgentResult](
+        self,
+        fn: Callable[P, R],
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> R:
+        if self.tracer is None or self.trace_name is None:
+            return fn(*args, **kwargs)
+        attributes: Attributes = {
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.agent.name": self.trace_name,
+            "delve.agent.max_steps": self.max_steps,
+            "delve.agent.pausable": self.pausable,
+        }
+        if self.trace_attributes:
+            attributes.update(self.trace_attributes)
+        with self.tracer.span(
+            f"invoke_agent {self.trace_name}", attributes
+        ) as active:
+            result = fn(*args, **kwargs)
+            self._finish_span(active, result)
+            return result
 
     def _loop(
         self,
@@ -303,17 +361,29 @@ class Agent:
                 SystemMessage(content=self.system_prompt),
                 UserMessage(content=question),
             ]
-        return self._loop(
+        return self._run_traced(
+            self._loop,
             _LoopState(
                 messages=messages,
                 steps=0,
                 usage=empty_usage(),
                 seen={},
                 tool_errors=0,
-            )
+            ),
         )
 
     def resume(
+        self,
+        paused: PausedRun,
+        resolutions: dict[str, Resolution],
+    ) -> AgentResult:
+        return self._run_traced(
+            self._resume,
+            paused,
+            resolutions,
+        )
+
+    def _resume(
         self,
         paused: PausedRun,
         resolutions: dict[str, Resolution],
@@ -327,6 +397,11 @@ class Agent:
         if missing:
             ids = "、".join(item.call.id for item in missing)
             raise ValueError(f"还有 {len(missing)} 个工具调用在等答复：{ids}")
+        if self.tracer is not None:
+            self.tracer.add_event(
+                "resumed",
+                {"calls": len(paused.calls), "steps": paused.steps},
+            )
         context = self._tool_context()
         results: list[ToolResult] = []
         for item in paused.calls:
@@ -392,7 +467,7 @@ class Agent:
                     )
                 )
                 continue
-            results.append(execute_tool(tool, parsed, context))
+            results.append(execute_traced_tool(tool, parsed, call, context))
         state = _LoopState(
             messages=list(paused.messages),
             steps=paused.steps,

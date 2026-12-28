@@ -46,3 +46,16 @@ def skills_dir_from_env() -> Path | None:
     if not raw:
         return None
     return Path(raw).expanduser().resolve()
+
+
+def _flag_from_env(name: str) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def trace_from_env() -> bool:
+    return _flag_from_env("DELVE_TRACE")
+
+
+def trace_content_from_env() -> bool:
+    return _flag_from_env("DELVE_TRACE_CONTENT")

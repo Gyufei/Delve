@@ -1,6 +1,7 @@
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -40,9 +41,11 @@ def map_limit[T, R](
         except Exception as exc:
             return Rejected(exc)
 
+    contexts = [copy_context() for _ in items]
     with ThreadPoolExecutor(max_workers=min(limit, len(items))) as pool:
         futures = [
-            pool.submit(run, index, item) for index, item in enumerate(items)
+            pool.submit(ctx.run, run, index, item)
+            for index, (item, ctx) in enumerate(zip(items, contexts))
         ]
         return [future.result() for future in futures]
 

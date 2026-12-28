@@ -8,8 +8,10 @@ from ..core.memory import MemoryStore, memory_section
 from ..core.permissions import PermissionPolicy
 from ..core.prompts import ORCHESTRATOR_PROMPT, RESEARCH_PROMPT, date_section
 from ..core.tool import ApprovalRequest, Tool, ToolResult
+from ..core.trace import ActiveSpan, Attributes, Tracer
 from ..core.types import Model, ToolCall
 from ..core.usage import Usage, add_usage, empty_usage
+from ..llm.trace import ensure_traced_model
 from ..integrations.web import (
     CitationReport,
     ReviseResult,
@@ -49,6 +51,7 @@ class ResearchResult:
     usage: ResearchUsage
     verification: ReviseResult | None = None
     subagents: list[SubagentResult] = field(default_factory=list)
+    trace_id: str | None = None
 
 
 def _verify_config(
@@ -104,6 +107,42 @@ def unique_tools(tools: list[Tool]) -> list[Tool]:
     return unique
 
 
+def _finish_research_span(
+    active: ActiveSpan, result: ResearchResult
+) -> None:
+    attributes: Attributes = {
+        "delve.research.researched": result.researched,
+        "delve.research.citations_ok": result.report.ok,
+        "delve.research.problem_count": len(result.report.problems),
+        "delve.research.subagent_count": len(result.subagents),
+        "delve.agent.outcome": result.result.outcome,
+        "delve.agent.steps": result.result.steps,
+        "gen_ai.usage.input_tokens": result.usage.total.input_tokens,
+        "gen_ai.usage.output_tokens": result.usage.total.output_tokens,
+        "delve.usage.cached_tokens": result.usage.total.cached_tokens,
+        "delve.usage.reasoning_tokens": result.usage.total.reasoning_tokens,
+    }
+    if result.result.code:
+        attributes["delve.agent.code"] = result.result.code
+    if result.verification is not None:
+        attributes["delve.research.verification_stopped"] = (
+            result.verification.stopped
+        )
+        attributes["delve.research.verification_rounds"] = (
+            result.verification.rounds
+        )
+    active.set_attributes(attributes)
+    if result.result.outcome == "ok":
+        active.mark_ok()
+    else:
+        active.mark_error(
+            result.result.code or result.result.outcome,
+            error_type=result.result.code or result.result.outcome,
+        )
+    result.trace_id = active.span.trace_id
+    result.result.trace_id = active.span.trace_id
+
+
 def research(
     question: str,
     *,
@@ -124,10 +163,102 @@ def research(
     subagents: bool | SubagentConfig | dict[str, object] | None = None,
     on_subagent: Callable[[SubagentEvent], None] | None = None,
     system_prompt: str | None = None,
+    tracer: Tracer | None = None,
+) -> ResearchResult:
+    if tracer is None:
+        return _research(
+            question,
+            model=model,
+            tools=tools,
+            sources=sources,
+            memory=memory,
+            now=now,
+            on_text=on_text,
+            on_reasoning=on_reasoning,
+            on_tool_call=on_tool_call,
+            confirm=confirm,
+            policy=policy,
+            grants=grants,
+            ask=ask,
+            max_steps=max_steps,
+            verify=verify,
+            subagents=subagents,
+            on_subagent=on_subagent,
+            system_prompt=system_prompt,
+            tracer=None,
+        )
+    attributes: Attributes = {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": "research",
+        "delve.research.max_steps": max_steps,
+        "delve.research.question_chars": len(question),
+        "delve.research.verify": verify is not None and verify is not False,
+        "delve.research.subagents": (
+            subagents is not None and subagents is not False
+        ),
+    }
+    with tracer.span("invoke_agent research", attributes) as active:
+        result = _research(
+            question,
+            model=model,
+            tools=tools,
+            sources=sources,
+            memory=memory,
+            now=now,
+            on_text=on_text,
+            on_reasoning=on_reasoning,
+            on_tool_call=on_tool_call,
+            confirm=confirm,
+            policy=policy,
+            grants=grants,
+            ask=ask,
+            max_steps=max_steps,
+            verify=verify,
+            subagents=subagents,
+            on_subagent=on_subagent,
+            system_prompt=system_prompt,
+            tracer=tracer,
+        )
+        _finish_research_span(active, result)
+        return result
+
+
+def _research(
+    question: str,
+    *,
+    model: Model,
+    tools: list[Tool],
+    sources: SourceRegistry,
+    memory: MemoryStore | None,
+    now: Callable[[], datetime] | None,
+    on_text: Callable[[str], None] | None,
+    on_reasoning: Callable[[str], None] | None,
+    on_tool_call: Callable[[ToolCall, ToolResult], None] | None,
+    confirm: Callable[[ApprovalRequest], bool] | None,
+    policy: PermissionPolicy | None,
+    grants: set[str] | None,
+    ask: Callable[[str, list[str] | None], str] | None,
+    max_steps: int,
+    verify: bool | VerifyConfig | dict[str, object] | None,
+    subagents: bool | SubagentConfig | dict[str, object] | None,
+    on_subagent: Callable[[SubagentEvent], None] | None,
+    system_prompt: str | None,
+    tracer: Tracer | None,
 ) -> ResearchResult:
     clock = now or (lambda: datetime.now().astimezone())
     verify_config = _verify_config(verify)
     subagent_config = _subagent_config(subagents)
+    model = ensure_traced_model(model, tracer)
+    sub_model = (
+        ensure_traced_model(subagent_config.model, tracer)
+        if subagent_config is not None and subagent_config.model is not None
+        else model
+    )
+    judge_model = (
+        ensure_traced_model(verify_config.judge, tracer)
+        if verify_config is not None and verify_config.judge is not None
+        else model
+    )
     active_tools = list(tools)
     resolved_prompt = system_prompt or (
         ORCHESTRATOR_PROMPT
@@ -138,13 +269,14 @@ def research(
     if subagent_config is not None:
         delegate = create_delegate_tool(
             DelegateOptions(
-                model=subagent_config.model or model,
+                model=sub_model,
                 tools=subagent_tools(active_tools),
                 max_steps=subagent_config.max_steps,
                 max_chars=subagent_config.max_chars,
                 concurrency=subagent_config.concurrency,
                 max_tasks=subagent_config.max_tasks,
                 on_subagent=on_subagent,
+                tracer=tracer,
             )
         )
         active_tools.append(delegate.tool)
@@ -165,6 +297,8 @@ def research(
         policy=policy,
         grants=grants,
         ask=ask,
+        tracer=tracer,
+        trace_name=None,
     ).run(format_question(dynamic, question))
     researched = used_research_tools(result.messages)
     verification = (
@@ -173,16 +307,35 @@ def research(
             result.answer,
             sources,
             model=model,
-            judge=verify_config.judge,
+            judge=judge_model if verify_config.judge is not None else None,
             max_rounds=verify_config.max_rounds,
             concurrency=verify_config.concurrency,
             max_chars=verify_config.max_chars,
+            tracer=tracer,
         )
         if verify_config is not None and researched and result.outcome == "ok"
         else None
     )
     answer = verification.answer if verification is not None else result.answer
-    report = check_citations(answer, sources, researched=researched)
+    if tracer is None:
+        report = check_citations(answer, sources, researched=researched)
+    else:
+        with tracer.span(
+            "research.citations",
+            {
+                "delve.research.researched": researched,
+                "delve.answer.chars": len(answer),
+            },
+        ) as active:
+            report = check_citations(answer, sources, researched=researched)
+            active.set_attributes(
+                {
+                    "delve.citations.ok": report.ok,
+                    "delve.citations.cited": len(report.cited),
+                    "delve.citations.problems": len(report.problems),
+                }
+            )
+            active.mark_ok()
     delegated = list(delegate.results) if delegate is not None else []
     main_usage = add_usage(
         result.usage,

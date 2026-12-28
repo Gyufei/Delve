@@ -1,4 +1,5 @@
 import math
+import re
 import sys
 import threading
 from collections.abc import Callable
@@ -31,12 +32,20 @@ from ..core.session_store import (
     title_of,
 )
 from ..core.tool import ApprovalRequest, Tool, offload_large_results
+from ..core.trace import (
+    Tracer,
+    create_tracer,
+    format_trace,
+    format_trace_summary,
+    langfuse_exporter_from_env,
+)
 from ..core.types import Model
 from ..core.usage import Usage, calc_cost, format_usage
 from ..integrations.browser import BrowserBackend, create_chrome_browser
 from ..integrations.mcp import McpHost, connect_mcp_servers, load_mcp_config
 from ..integrations.search import SearchProvider, search_provider_from_env
 from ..integrations.web import (
+    ReviseResult,
     SourceRegistry,
     create_source_registry,
     format_references,
@@ -46,6 +55,7 @@ from ..integrations.web import (
 )
 from ..llm.providers import Provider, create_model, provider_from_env
 from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
+from ..llm.trace import ensure_traced_model
 from ..tools import create_tools
 from ..tools.ask_user import ask_user as ask_user_tool
 from ..tools.browser import BrowserToolsOptions, create_browser_tools
@@ -57,7 +67,7 @@ from ..tools.skills import (
     load_agents_md,
     load_skills,
 )
-from ..tools.subagent import SubagentEvent
+from ..tools.subagent import SubagentEvent, SubagentResult
 from .commands import CommandHandler
 from .config import (
     context_window_from_env,
@@ -65,7 +75,16 @@ from .config import (
     mcp_config_from_env,
     price_of,
     skills_dir_from_env,
+    trace_content_from_env,
+    trace_from_env,
     workspace_dir_from_env,
+)
+from .deep_research import (
+    DeepResearchEvent,
+    PlanReview,
+    ResearchPlan,
+    deep_research,
+    save_report,
 )
 from .research import research, unique_tools
 from .render import (
@@ -120,10 +139,42 @@ def run_cli(
     resume: str | None = None,
     browser: BrowserBackend | None = None,
     policy: PermissionPolicy | None = None,
+    trace: bool = False,
+    tracer: Tracer | None = None,
+    trace_content: bool = False,
 ) -> Session:
     def write(text: str) -> None:
         output_stream.write(text)
         output_stream.flush()
+
+    export_warned = False
+
+    def on_export_error(error: Exception) -> None:
+        nonlocal export_warned
+        if not export_warned:
+            export_warned = True
+            write(f"（导出 trace 失败：{error}）\n")
+
+    if tracer is None and trace:
+        tracer = create_tracer(
+            exporter=langfuse_exporter_from_env(),
+            on_export_error=on_export_error,
+        )
+    show_trace = trace and tracer is not None
+    trace_mark = 0
+
+    def show_new_trace() -> None:
+        nonlocal trace_mark
+        if not show_trace or tracer is None:
+            return
+        spans = tracer.finished[trace_mark:]
+        trace_mark = len(tracer.finished)
+        if not spans:
+            return
+        write(
+            f"\n追踪：\n{format_trace(spans)}\n"
+            f"{format_trace_summary(spans)}\n"
+        )
 
     terminal = bool(getattr(input_stream, "isatty", lambda: False)())
     current_provider = provider or provider_from_env()
@@ -183,9 +234,22 @@ def run_cli(
 
     def make_model(name: Provider) -> Model:
         def on_retry(info: RetryInfo) -> None:
+            if tracer is not None:
+                tracer.add_event(
+                    "retry",
+                    {
+                        "attempt": info.attempt,
+                        "delay_ms": info.delay_ms,
+                        "kind": info.kind,
+                        "partial": info.partial,
+                    },
+                )
             write(retry_notice(info))
 
-        return with_retry(create_model(name), RetryOptions(on_retry=on_retry))
+        model = with_retry(create_model(name), RetryOptions(on_retry=on_retry))
+        return ensure_traced_model(
+            model, tracer, capture_content=trace_content
+        )
 
     window = context_window if context_window is not None else context_window_from_env()
     resolved_policy = policy if policy is not None else DEFAULT_POLICY
@@ -225,6 +289,7 @@ def run_cli(
             budget=ContextBudget(context_window=window),
             compact=CompactConfig(threshold_tokens=math.floor(window * 0.6)),
             restore=restore,
+            tracer=tracer,
         )
 
     initial_now = clock()
@@ -302,6 +367,7 @@ def run_cli(
         resume_session=restore_session,
         current_session_id=lambda: session_id,
         research=lambda question: run_research(question),
+        deep=lambda question: run_deep(question),
         verify=lambda: run_verify(),
         policy=resolved_policy,
         grants=grants,
@@ -399,6 +465,8 @@ def run_cli(
             hint = ERROR_HINTS.get(classify_error(error).kind)
             suffix = f"。{hint}" if hint else ""
             write(f"\n（出错了：{error}{suffix}）\n")
+        finally:
+            show_new_trace()
 
     def run_research(text: str) -> None:
         nonlocal last_answer
@@ -454,6 +522,7 @@ def run_cli(
                 subagents=use_subagents,
                 on_subagent=on_subagent if use_subagents else None,
                 system_prompt=orchestrator_prompt if use_subagents else system_prompt,
+                tracer=tracer,
             )
             if not streamed and outcome.answer:
                 print_piece("text", outcome.answer)
@@ -486,6 +555,104 @@ def run_cli(
             hint = ERROR_HINTS.get(classify_error(error).kind)
             suffix = f"。{hint}" if hint else ""
             write(f"\n（出错了：{error}{suffix}）\n")
+        finally:
+            show_new_trace()
+
+    def run_deep(question: str) -> None:
+        write_lock = threading.Lock()
+
+        def review(plan: ResearchPlan) -> PlanReview:
+            note = "（没能拆分，直接研究整个问题）" if plan.fallback else ""
+            lines = "\n".join(
+                f"{index}. {item}"
+                for index, item in enumerate(plan.subquestions, start=1)
+            )
+            with write_lock:
+                write(f"\n计划{note}：\n{lines}\n")
+                answer = ask(
+                    "回车开始；输入新的子问题（用 ; 分隔）修改；输入 n 取消 > "
+                )
+            if answer is None:
+                return PlanReview(action="cancel")
+            text = answer.strip()
+            if text == "":
+                return PlanReview(action="approve")
+            if text.lower() == "n":
+                return PlanReview(action="cancel")
+            return PlanReview(
+                action="edit", subquestions=re.split(r"[;；]", text)
+            )
+
+        def on_event(event: DeepResearchEvent) -> None:
+            if event.type == "investigate":
+                line = (
+                    f"开始调研 {len(event.subquestions or [])} 个子问题……\n"
+                )
+            elif event.type == "subagent" and isinstance(
+                event.result, SubagentResult
+            ):
+                result = event.result
+                index = event.index if event.index is not None else 0
+                status = (
+                    "查完了"
+                    if result.status == "completed"
+                    else f"没有查完（{result.status}）"
+                )
+                line = (
+                    f"↳ 子问题 {index + 1}：{status}"
+                    f"（{result.tool_calls} 次工具调用）\n"
+                )
+            elif event.type == "report":
+                line = "写报告……\n"
+            elif event.type == "verify" and isinstance(
+                event.result, ReviseResult
+            ):
+                result = event.result
+                problems = (
+                    len(result.reports[0].problems)
+                    if result.reports
+                    else 0
+                )
+                rounds = f"，改了 {result.rounds} 轮" if result.rounds else ""
+                line = f"核查引用：{problems} 处问题{rounds}\n"
+            else:
+                return
+            with write_lock:
+                write(line)
+
+        try:
+            result = deep_research(
+                question,
+                model=handler.session.model,
+                tools=tools,
+                sources=sources,
+                review=review,
+                on_event=on_event,
+                now=clock,
+                tracer=tracer,
+            )
+            if result.status == "cancelled":
+                write("已取消\n")
+                return
+            count_cost(result.usage.total)
+            path = save_report(workspace_path, question, result.text, clock())
+            write(f"\n{result.text}\n")
+            if not result.citations.ok:
+                write(
+                    f"\n（引用检查：{'；'.join(result.citations.problems)}）\n"
+                )
+            write(
+                f"\n报告已保存：{path}\n"
+                f"本次：{format_usage(result.usage.total, price_of(handler.provider))}\n"
+            )
+        except KeyboardInterrupt:
+            write("\n（已中断，这次研究不会记进对话历史）\n")
+        except Exception as error:
+            hint = ERROR_HINTS.get(classify_error(error).kind)
+            suffix = f"。{hint}" if hint else ""
+            write(f"\n（出错了：{error}{suffix}）\n")
+        finally:
+            show_new_trace()
 
     def run_verify() -> None:
         if not last_answer:
@@ -493,13 +660,47 @@ def run_cli(
             return
         write("核查中……\n")
         try:
-            report = verify_citations(
-                last_answer, sources, model=handler.session.model
-            )
+            if tracer is None:
+                report = verify_citations(
+                    last_answer, sources, model=handler.session.model
+                )
+            else:
+                with tracer.span(
+                    "invoke_agent verify",
+                    {
+                        "gen_ai.operation.name": "invoke_agent",
+                        "gen_ai.agent.name": "verify",
+                        "delve.verify.answer_chars": len(last_answer),
+                    },
+                ) as active:
+                    report = verify_citations(
+                        last_answer,
+                        sources,
+                        model=handler.session.model,
+                        tracer=tracer,
+                    )
+                    active.set_attributes(
+                        {
+                            "delve.verify.claim_count": len(report.checks),
+                            "delve.verify.problem_count": len(
+                                report.problems
+                            ),
+                            "delve.verify.ok": report.ok,
+                            "gen_ai.usage.input_tokens": (
+                                report.usage.input_tokens
+                            ),
+                            "gen_ai.usage.output_tokens": (
+                                report.usage.output_tokens
+                            ),
+                        }
+                    )
+                    active.mark_ok()
             count_cost(report.usage)
             write(f"{format_verification(report)}\n")
         except Exception as error:
             write(f"核查失败：{error}\n")
+        finally:
+            show_new_trace()
 
     search_info = (
         f"搜索 {resolved_search.name}"
@@ -508,8 +709,9 @@ def run_cli(
     )
     docs_info = f" · 文档 {docs_dir}" if docs_dir is not None else ""
     browser_info = " · 浏览器 本机 Chrome" if browser is not None else ""
+    trace_info = " · 追踪" if show_trace else ""
     write(
-        f"delve · {handler.session.model.name} · {search_info}{docs_info}{browser_info} · 工作目录 {workspace}\n"
+        f"delve · {handler.session.model.name} · {search_info}{docs_info}{browser_info}{trace_info} · 工作目录 {workspace}\n"
         "输入 /help 查看命令\n"
     )
     if mcp is not None and mcp.servers:
@@ -550,9 +752,13 @@ def run_cli(
                         write("\n（已中断）\n")
                     except Exception as error:
                         write(f"压缩失败：{error}\n")
+                    finally:
+                        show_new_trace()
                 continue
             run_turn(text)
     finally:
+        if tracer is not None:
+            tracer.flush()
         if browser_tools is not None:
             try:
                 browser_tools.close()
@@ -569,6 +775,10 @@ def _resume_from_args(argv: list[str]) -> str | None:
     if index + 1 >= len(argv):
         return None
     return argv[index + 1]
+
+
+def _trace_from_args(argv: list[str]) -> bool:
+    return "--trace" in argv
 
 
 def main() -> None:
@@ -588,6 +798,8 @@ def main() -> None:
             mcp=mcp,
             browser=browser,
             resume=_resume_from_args(sys.argv[1:]),
+            trace=_trace_from_args(sys.argv[1:]) or trace_from_env(),
+            trace_content=trace_content_from_env(),
         )
     finally:
         browser.close()

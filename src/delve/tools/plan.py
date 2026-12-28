@@ -1,3 +1,5 @@
+import json
+import re
 from collections.abc import Callable
 from typing import Literal
 
@@ -50,6 +52,24 @@ def validate_plan(steps: list[PlanStep]) -> list[str]:
     if active > 1:
         problems.append(f"同时只能有一步在进行，现在有 {active} 步是 in_progress")
     return problems
+
+
+def parse_steps(text: str, max_steps: int = 5) -> list[str] | None:
+    raw = text.strip()
+    raw = re.sub(r"^```(?:json)?\s*", "", raw)
+    raw = re.sub(r"\s*```$", "", raw)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    steps = data.get("steps")
+    if not isinstance(steps, list) or not all(
+        isinstance(step, str) for step in steps
+    ):
+        return None
+    return [step.strip() for step in steps if step.strip()][:max_steps]
 
 
 MARKS: dict[StepStatus, str] = {

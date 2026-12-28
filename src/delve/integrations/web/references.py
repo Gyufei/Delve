@@ -19,6 +19,7 @@ RESEARCH_TOOLS = frozenset(
     }
 )
 CODE_BLOCK_PATTERN = re.compile(r"```[\s\S]*?```")
+HEADING_PATTERN = re.compile(r"^#{1,6}\s.*$", re.MULTILINE)
 LIST_MARKER_PATTERN = re.compile(r"^\s*(?:[-*]|\d+[.、)])\s+")
 CITATION_START_PATTERN = re.compile(r"(^|[。！？\n])\s*\[\d+\]")
 SOURCE_LIST_PATTERN = re.compile(
@@ -59,8 +60,9 @@ def cited_ids(text: str) -> list[int]:
 
 def split_sentences(text: str) -> list[str]:
     without_code = CODE_BLOCK_PATTERN.sub("", text)
+    without_headings = HEADING_PATTERN.sub("", without_code)
     sentences: list[str] = []
-    for part in re.split(r"(?<=[。！？!?])|\n", without_code):
+    for part in re.split(r"(?<=[。！？!?])|\n", without_headings):
         sentence = LIST_MARKER_PATTERN.sub("", part).strip()
         if sentence:
             sentences.append(sentence)

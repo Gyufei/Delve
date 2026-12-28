@@ -4,6 +4,7 @@ import os
 import time
 from collections.abc import Callable, Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
@@ -15,6 +16,7 @@ from .permissions import (
     decide,
     risk_of,
 )
+from .trace import ActiveSpan, Attributes, Tracer
 from .types import Outcome
 
 
@@ -78,6 +80,7 @@ class ToolContext:
     grants: AbstractSet[str] | None = None
     pausable: bool = False
     ask: Callable[[str, list[str] | None], str] | None = None
+    tracer: Tracer | None = None
 
 
 @dataclass
@@ -232,10 +235,64 @@ def _format_validation_error(error: ValidationError) -> str:
     return "\n".join(lines)
 
 
-def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = None) -> ToolResult:
-    context = context or ToolContext()
+def _short_message(text: str, limit: int = 500) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}…"
+
+
+def _finish_tool_span(active: ActiveSpan, result: ToolResult) -> None:
+    attributes: Attributes = {
+        "delve.tool.outcome": result.outcome,
+        "delve.tool.result_chars": len(result.content),
+    }
+    if result.code:
+        attributes["delve.tool.code"] = result.code
+    if result.metadata.get("risk"):
+        attributes["delve.tool.risk"] = str(result.metadata["risk"])
+    if result.interrupt is not None:
+        attributes["delve.tool.interrupt"] = result.interrupt.kind
+    active.set_attributes(attributes)
+    if result.outcome == "error":
+        active.mark_error(
+            _short_message(result.content or result.code or "工具出错"),
+            error_type=result.code or "execution_error",
+        )
+    elif result.outcome == "ok":
+        active.mark_ok()
+
+
+def _run_in_span(
+    tracer: Tracer | None,
+    tool_name: str,
+    call_id: str | None,
+    fn: Callable[[ActiveSpan | None], ToolResult],
+) -> ToolResult:
+    if tracer is None:
+        return fn(None)
+    attributes: Attributes = {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": tool_name,
+        "gen_ai.tool.type": "function",
+    }
+    if call_id:
+        attributes["gen_ai.tool.call.id"] = call_id
+    with tracer.span(f"execute_tool {tool_name}", attributes) as active:
+        result = fn(active)
+        _finish_tool_span(active, result)
+        return result
+
+
+def _run_tool_call(
+    tools: list[Tool],
+    call: Any,
+    context: ToolContext,
+    active: ActiveSpan | None,
+) -> ToolResult:
     tool = next((item for item in tools if item.name == call.function.name), None)
     if tool is None:
+        if active is not None:
+            active.set_attributes({"delve.tool.found": False})
         guess = closest(call.function.name, [item.name for item in tools])
         hint = f"你是不是想用 {guess}？" if guess else ""
         available = "、".join(item.name for item in tools)
@@ -244,9 +301,13 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
             code="tool_not_found",
             metadata={"tool": call.function.name},
         )
+    if active is not None:
+        active.set_attributes({"delve.tool.found": True})
     try:
         raw_input = json.loads(call.function.arguments or "{}")
     except json.JSONDecodeError:
+        if active is not None:
+            active.add_event("invalid_arguments", {"stage": "json"})
         return _failure(
             f"参数不是合法的 JSON：{call.function.arguments}",
             code="invalid_arguments",
@@ -255,6 +316,8 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
     try:
         parsed = tool.schema.model_validate(raw_input)
     except ValidationError as exc:
+        if active is not None:
+            active.add_event("invalid_arguments", {"stage": "schema"})
         return _failure(
             f"参数不符合要求：\n{_format_validation_error(exc)}\n\n"
             f"{tool.name} 的参数：\n{describe_parameters(tool)}",
@@ -262,11 +325,15 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
             metadata={"tool": tool.name},
         )
     risk = risk_of(tool, parsed)
+    if active is not None:
+        active.set_attributes({"delve.tool.risk": risk})
     decision = (
         decide(context.policy, tool, parsed, context.grants)
         if context.policy is not None
         else ("allow" if risk == "read" else "ask")
     )
+    if active is not None:
+        active.add_event("permission", {"decision": decision, "risk": risk})
     if decision == "deny":
         return _failure(
             "权限策略不允许执行这个操作。不要换个参数再试，换个办法，或者告诉用户需要他自己来做",
@@ -276,6 +343,8 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
         )
     if decision == "ask":
         if context.confirm is None and context.pausable:
+            if active is not None:
+                active.add_event("interrupt", {"kind": "approval", "risk": risk})
             return ToolResult(
                 content="",
                 interrupt=ApprovalInterrupt(
@@ -294,14 +363,46 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
             if context.confirm is not None
             else False
         )
+        if active is not None:
+            active.add_event("approval", {"approved": approved, "risk": risk})
         if not approved:
             return _failure(
                 "用户没有同意执行这个操作。不要换个参数再试同样的操作，可以换个办法，或者问问用户",
                 outcome="blocked",
                 code="permission_denied",
-                metadata={"tool": tool.name},
+                metadata={"tool": tool.name, "risk": risk},
             )
     return execute_tool(tool, parsed, context)
+
+
+def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = None) -> ToolResult:
+    context = context or ToolContext()
+    call_id = getattr(call, "id", None)
+    return _run_in_span(
+        context.tracer,
+        call.function.name,
+        call_id,
+        lambda active: _run_tool_call(tools, call, context, active),
+    )
+
+
+def execute_traced_tool(
+    tool: Tool,
+    input: Any,
+    call: Any,
+    context: ToolContext | None = None,
+) -> ToolResult:
+    context = context or ToolContext()
+    call_id = getattr(call, "id", None)
+    risk = risk_of(tool, input)
+
+    def run(active: ActiveSpan | None) -> ToolResult:
+        if active is not None:
+            active.set_attributes({"delve.tool.risk": risk})
+            active.add_event("approval", {"approved": True, "risk": risk})
+        return execute_tool(tool, input, context)
+
+    return _run_in_span(context.tracer, tool.name, call_id, run)
 
 
 def execute_tool(
@@ -345,8 +446,13 @@ def run_tool_calls(
 ) -> list[ToolResult]:
     if not calls:
         return []
+    contexts = [copy_context() for _ in calls]
     with ThreadPoolExecutor(max_workers=len(calls)) as pool:
-        return list(pool.map(lambda call: run_tool_call(tools, call, context), calls))
+        futures = [
+            pool.submit(ctx.run, run_tool_call, tools, call, context)
+            for call, ctx in zip(calls, contexts)
+        ]
+        return [future.result() for future in futures]
 
 
 _OFFLOAD_COUNTER = itertools.count(1)

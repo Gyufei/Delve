@@ -20,6 +20,9 @@ def test_cited_ids_and_split_sentences():
         "列表项 3 个",
         "第一步",
     ]
+    assert split_sentences(
+        "# 潮汐协议 3.0 升级评估\n\n## 结论\n延迟 18 毫秒 [1]。"
+    ) == ["延迟 18 毫秒 [1]。"]
 
 
 def test_format_source_line_web_and_doc():
