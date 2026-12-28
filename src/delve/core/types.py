@@ -55,7 +55,7 @@ class ToolMessage(BaseModel):
 
 Message = SystemMessage | UserMessage | AssistantMessage | ToolMessage
 
-Outcome = Literal["ok", "error", "blocked", "cancelled"]
+Outcome = Literal["ok", "error", "blocked", "cancelled", "paused"]
 
 @dataclass
 class OperationResult[T]:

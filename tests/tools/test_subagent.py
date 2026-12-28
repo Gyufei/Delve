@@ -222,6 +222,7 @@ def test_subagent_tools_exclude_side_effects_and_delegate():
         "browser_click",
         "browser_type",
         "browser_read",
+        "ask_user",
     ]
     tools = [
         define_tool(

@@ -16,6 +16,7 @@ from .context import (
     DynamicSection,
     build_context,
 )
+from .permissions import PermissionPolicy
 from .prompts import SYSTEM_PROMPT
 from .tool import ApprovalRequest, Tool, ToolResult, to_tool_definition
 from .types import Message, Model, ToolCall
@@ -45,6 +46,9 @@ class TurnOptions:
     on_reasoning: Callable[[str], None] | None = None
     on_tool_call: Callable[[ToolCall, ToolResult], None] | None = None
     confirm: Callable[[ApprovalRequest], bool] | None = None
+    policy: PermissionPolicy | None = None
+    grants: set[str] | None = None
+    ask: Callable[[str, list[str] | None], str] | None = None
     dynamic: list[DynamicSection] | None = None
     on_compact: Callable[[CompactInfo], None] | None = None
 
@@ -185,6 +189,9 @@ class Session:
             on_tool_call=turn.on_tool_call,
             history=history,
             confirm=turn.confirm,
+            policy=turn.policy,
+            grants=turn.grants,
+            ask=turn.ask,
         ).run(question)
         self._messages = result.messages
         self._turns += 1

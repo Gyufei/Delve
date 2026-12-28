@@ -121,7 +121,7 @@ def test_write_file_approval_yes(workspace, mock_llm):
     ).reply(content="写好了。")
     text, _ = run_cli_text(["帮我记一下：买牛奶", "y", "/exit"], workspace)
     assert "write_file" in text
-    assert "(y/N)" in text
+    assert "允许吗？" in text
     assert (workspace / "note.txt").read_text(encoding="utf-8") == "买牛奶"
 
 

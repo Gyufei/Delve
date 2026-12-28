@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from delve.core.memory import create_memory_store
+from delve.core.permissions import DEFAULT_POLICY
 from delve.core.tool import ToolContext, run_tool_call
 from delve.tools.memory import create_memory_tools
 from tests.helpers.fake_model import make_tool_call
@@ -13,7 +14,11 @@ def setup(tmp_path):
     tools = create_memory_tools(store)
 
     def run(name, args):
-        return run_tool_call(tools, make_tool_call(name, args), ToolContext())
+        return run_tool_call(
+            tools,
+            make_tool_call(name, args),
+            ToolContext(policy=DEFAULT_POLICY),
+        )
 
     return store, run
 

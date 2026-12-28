@@ -225,6 +225,7 @@ def create_browser_tools(options: BrowserToolsOptions) -> BrowserTools:
         schema=BrowserTypeInput,
         execute=browser_type,
         requires_approval=lambda input: input.submit,
+        risk=lambda input: "irreversible" if input.submit else "read",
     )
     browser_read_tool = define_tool(
         name="browser_read",

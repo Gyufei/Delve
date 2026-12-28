@@ -24,6 +24,7 @@ SUBAGENT_EXCLUDED = frozenset(
         "browser_click",
         "browser_type",
         "browser_read",
+        "ask_user",
     }
 )
 

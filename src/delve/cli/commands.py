@@ -1,6 +1,11 @@
 from collections.abc import Callable
 
 from ..core.memory import MemoryStore
+from ..core.permissions import (
+    RISKS,
+    PermissionPolicy,
+    describe_risk,
+)
 from ..core.session import Session
 from ..core.session_store import SessionStore
 from ..core.types import Model
@@ -21,6 +26,7 @@ HELP = """命令：
   /sources                   列出这次会话里搜到、读过的网页和文档
   /plan                      查看当前的研究计划
   /skills                    列出可以用的 skill
+  /permissions               查看权限策略和这次会话里允许过的工具
   /mcp                       列出 MCP 服务器和它们的工具
   /context                   查看上一轮的上下文由哪些部分组成
   /compact                   把较早的对话压缩成摘要
@@ -50,6 +56,8 @@ class CommandHandler:
         current_session_id: Callable[[], str] | None = None,
         research: Callable[[str], None] | None = None,
         verify: Callable[[], None] | None = None,
+        policy: PermissionPolicy | None = None,
+        grants: set[str] | None = None,
     ) -> None:
         self.session = session
         self.sources = sources
@@ -67,6 +75,8 @@ class CommandHandler:
         self._current_session_id = current_session_id
         self._research = research
         self._verify = verify
+        self.policy = policy if policy is not None else PermissionPolicy()
+        self.grants = grants if grants is not None else set()
 
     def handle(self, text: str) -> str | None:
         write = self._write
@@ -100,6 +110,21 @@ class CommandHandler:
                 write(
                     "没有可以用的 skill。把 skill 放在 SKILLS_DIR 或者工作目录的 .delve/skills/ 下面\n"
                 )
+            return None
+        if command == "/permissions":
+            levels = "，".join(
+                f"{describe_risk(risk)}：{getattr(self.policy, risk)}"
+                for risk in RISKS
+            )
+            overrides = "，".join(
+                f"{tool}：{decision}"
+                for tool, decision in self.policy.tools.items()
+            )
+            write(f"默认：{levels}\n")
+            if overrides:
+                write(f"按工具：{overrides}\n")
+            granted = "、".join(sorted(self.grants)) if self.grants else "（没有）"
+            write(f"这次会话里都允许的：{granted}\n")
             return None
         if command == "/memory":
             memories = self.memory.list() if self.memory is not None else []

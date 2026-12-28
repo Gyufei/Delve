@@ -93,7 +93,7 @@ def test_session_budget_drops_earliest_turns(workspace, mock_llm: MockLLM):
         create_model("openai"),
         create_tools(workspace),
         system_prompt=RESEARCH_PROMPT,
-        budget=ContextBudget(context_window=1900, reserve_output=0),
+        budget=ContextBudget(context_window=2100, reserve_output=0),
     )
     session.send("问题一", TurnOptions(dynamic=[]))
     session.send("问题二")

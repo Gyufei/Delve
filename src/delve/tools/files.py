@@ -81,5 +81,6 @@ def create_file_tools(root: str) -> list[Tool]:
         schema=WriteFileInput,
         execute=write_file,
         requires_approval=True,
+        risk="write",
     )
     return [read_file_tool, write_file_tool]

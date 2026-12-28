@@ -65,7 +65,7 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] RAG：embedding 客户端（分批发送、按 index 排序、沿用 OPENAI_* 配置）、按标题与段落切分并支持重叠硬切、JSON 持久化的暴力向量库（余弦相似度、元数据过滤、minScore、top-k）、按内容哈希增量建索引与检索命令行；设置 `DOCS_DIR` 后启动时自动同步索引并向 Agent 注册 `search_docs` / `grep_docs` / `read_doc` 工具
 - [x] 混合检索与 Agentic Search：BM25 关键词检索（jieba 中文分词）、RRF 按名次融合、向量 / 关键词 / 混合三种检索方式、对话模型重排、查询改写与多查询融合、grep 逐行查找、`search_docs` / `grep_docs` / `read_doc` 工具与文档来源登记、recall@k / MRR 评估对比
 - [x] 记忆：短期 / 长期记忆区分、Markdown 文件式记忆库（索引、同名更新、`ttl_days` 过期、关键词查找）、`remember` / `forget` / `recall` 工具、敏感信息写入前拦截、每轮 `<memory>` 动态注入、会话原子保存与损坏跳过、`/sessions`、`/resume`、`--resume` 恢复与中断工具调用修补
-- [x] 研究助手与引用：统一组装内置、网页、浏览器、本地文档、记忆、计划、Skills 与 MCP 工具（重名只保留第一个、长结果落盘）、共享来源登记与编号、日期与记忆动态信息、最多 15 步；来源登记同时保存搜索摘要、网页正文、浏览器页面和文档内容；回答后附被引用来源（本地文档显示为「本地文档 路径」）并检查引用格式（未登记编号、查过资料但没有引用、数字句缺少来源、引用写在开头、自写来源列表），命令行用 `/research <问题>` 执行一次研究
+- [x] 研究助手与引用：统一组装内置、网页、浏览器、本地文档、记忆、计划、Skills、主动提问与 MCP 工具（重名只保留第一个、长结果落盘）、共享来源登记与编号、日期与记忆动态信息、最多 15 步；来源登记同时保存搜索摘要、网页正文、浏览器页面和文档内容；回答后附被引用来源（本地文档显示为「本地文档 路径」）并检查引用格式（未登记编号、查过资料但没有引用、数字句缺少来源、引用写在开头、自写来源列表），命令行用 `/research <问题>` 执行一次研究
 - [x] 引用核查与自我修订：逐句核查带引用的回答，先用代码检查句子里的数字是否在引用的来源中出现，再让模型对照来源原文评审并校验它给出的原文确实存在；支持并发核查、单句失败隔离、生成 → 核查 → 修改循环与三个停止条件（无问题、轮数用完、问题没有变少）；`research` 支持 `verify` 选项，命令行提供 `/verify` 核查上一个回答
 - [x] 计划与进度：`update_plan` 工具维护完整计划（`pending` / `in_progress` / `completed` / `failed`，失败需写明原因、同时只能有一步进行），每次更新返回整份计划与下一步提示；命令行更新计划时显示整份计划，可用 `/plan` 查看当前计划，`/clear` 会清空计划
 
@@ -78,14 +78,14 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [ ] 多 Agent 协作：交接、共享状态、防循环与成本失控
 - [x] 浏览器操作：通过 Playwright 以 `channel="chrome"` 启动本机已安装的 Chrome（不下载浏览器），快照提取带编号的可操作元素与正文、点击 / 输入 / 提交 / 分页读取、仅允许 http/https 与公网地址（可配域名白名单）、拦截页面跳转与页内请求、密码框拒绝输入、提交前确认、来源登记与引用检查；子 Agent 不提供浏览器工具
 - [x] Skills 与渐进式披露：按 Agent Skills 标准解析、校验并加载 skill（只读 frontmatter，`SKILLS_DIR` 优先于工作目录），把名字与描述目录放进 system prompt，用到时用 `load_skill` 读全文、用 `read_skill_file` 读附带文件并限制在 skill 目录内；工作目录的 `AGENTS.md` 放进 system prompt；工具太多时用 `search_tools` 按需检索，新工具追加在末尾不破坏提示缓存
-- [ ] 人在回路：工具风险分级、审批流程、可恢复执行状态、主动澄清
+- [x] 人在回路：工具风险分级（只读 / 可写 / 不可逆，可按参数判断）、权限策略按风险与工具名覆盖、审批确认与这次会话授权（不可逆不提供一直允许）、`ask_user` 主动澄清、Agent 可暂停并把未完成调用交回、按调用 id 恢复并继续执行、暂停运行保存为文件与完成后清理
 - [ ] 综合研究流程：计划 → 并行调研 → 引用核查 → 结构化报告
 
 ### 工程化
 
-- [ ] 评估：评估集构建、离线评估与线上监控
-- [ ] 评分方法：代码评分器（格式 / 断言 / 轨迹）、LLM 评审、运行方差
-- [ ] 评估接入 CI：回归对比、模型横评、评估集版本管理
+- [x] 离线评估：评估集 JSONL 构建与校验、固定离线环境（假网页与本地文档）、并行运行与结果汇总
+- [x] 评分方法：代码评分器（事实断言 / 引用 / 轨迹）、LLM 细则评分与成对比较、人工标注校准、运行方差
+- [x] 评估对比：评估集版本管理、基线与回归对比、门禁策略、Markdown 报告与模型横评（暂不含 CI 接入）
 - [ ] 可观测性：trace 记录模型与工具调用、OpenTelemetry GenAI 约定、Langfuse 导出
 - [ ] 可靠性：多模型故障转移、错误分类与冷却、时间预算、幂等、优雅降级、检查点
 - [ ] 成本与延迟：按任务统计成本、提示缓存、按难度选模型、批处理、预算上限
@@ -160,6 +160,7 @@ uv run delve
 - `/sources`：列出本次会话里搜到、读过的网页和文档
 - `/plan`：查看当前的研究计划
 - `/skills`：列出可以用的 skill
+- `/permissions`：查看默认权限策略、按工具覆盖和这次会话里允许过的工具
 - `/mcp`：列出 MCP 服务器和它们的工具
 - `/context`：查看上一轮的上下文由哪些部分组成
 - `/compact`：把较早的对话压缩成摘要
@@ -176,13 +177,15 @@ uv run delve
 - **长上下文维护**：工具结果超过 4000 个字符时写入工作目录的 `.context/results/`，上下文只保留开头和文件位置；历史（含工具定义）超过上下文窗口的 60% 时先清理较早几轮的长工具输出，仍超过就用模型把更早的对话按固定结构压缩成摘要并保留最近两轮，也可以用 `/compact` 手动压缩。
 - **来源与引用**：联网搜索、读取网页和检索本地文档时，回答会用 `[编号]` 标明来源并附上引用列表；本地文档在来源列表和 `/sources` 中显示为 `本地文档 路径`。来源登记会保存读到的搜索摘要、网页正文与文档内容，供引用核查对照。
 - **引用核查**：`/verify` 逐句核查上一个回答中带引用的句子：先检查数字是否出现在所引用来源里，数字没问题再交给模型评审，并用代码复核评审给出的原文确实在来源中。结果按句输出 `✓`（有支撑）、`~`（部分支撑）、`✗`（没有支撑）、`?`（没法核查）及统计；评判异常只影响对应句子。
-- **子 Agent**：`/research --subagents` 让主 Agent 用 `delegate_research` 把互不依赖的子问题并行交给子 Agent；每个子 Agent 使用独立上下文和只读工具（去掉写文件、HTTP 请求、浏览器操作、记忆写入、计划与 `delegate_research` 自身），只交回截断后的结论。运行中显示每个子 Agent 的开始与完成进度，结束时分别显示主 Agent、子 Agent 和合计用量；来源编号由主 Agent 和子 Agent 共用。
+- **子 Agent**：`/research --subagents` 让主 Agent 用 `delegate_research` 把互不依赖的子问题并行交给子 Agent；每个子 Agent 使用独立上下文和只读工具（去掉写文件、HTTP 请求、浏览器操作、记忆写入、计划、向用户提问与 `delegate_research` 自身），只交回截断后的结论。运行中显示每个子 Agent 的开始与完成进度，结束时分别显示主 Agent、子 Agent 和合计用量；来源编号由主 Agent 和子 Agent 共用。
 - **浏览器**：内置 `browser_open`、`browser_click`、`browser_type`、`browser_read` 四个工具，首次使用时无头启动本机已安装的 Google Chrome，并在独立上下文中打开标签页（禁止下载与 Service Worker）；打开页面时登记来源，正文按页返回并包裹为不可信内容；拒绝非 http/https、本机与内网地址，拦截页面跳转与页内请求，密码框拒绝输入，`browser_type` 提交表单前需要确认；退出时关闭标签页和浏览器连接。
 - **计划**：问题要查三件以上时，Agent 会用 `update_plan` 列出计划并按步骤更新状态；每次更新显示整份计划，`/plan` 可随时查看当前计划，`/clear` 会清空计划。
 - **Skills**：启动时从 `SKILLS_DIR` 和工作目录的 `.delve/skills/` 加载 skill，前面的目录优先；加载器只读 `SKILL.md` 开头的 frontmatter，按标准校验 `name` 与 `description`，不合格或重名的会跳过并提示原因。名字和描述组成的目录放进 system prompt，Agent 判断用得上时用 `load_skill` 读全文，再用 `read_skill_file` 读 `references/` 等附带文件（路径限制在 skill 目录内，长文件分页返回）。工作目录的 `AGENTS.md` 也会放进 system prompt（过长时截断）；`/skills` 列出当前可用的 skill。
 - **按需检索工具**：`create_tool_search()` 一开始只给模型核心工具和 `search_tools`，用关键词按相关程度搜索未加载的工具（名字匹配 2 分、描述匹配 1 分），新工具追加在工具列表末尾以保留提示缓存；Agent 每一步重新生成工具定义，搜到的工具下一步就能调用。
 - **本地文档**：配置 `DOCS_DIR` 时，启动会增量同步 `<DOCS_DIR>/.rag/index.json` 并向 Agent 注册 `search_docs`、`grep_docs`、`read_doc` 三个工具；未配置时不会读取 embedding 配置。
-- **工具确认**：写入文件、发送 POST 请求等有副作用的工具在执行前会先询问确认，默认不同意。
+- **工具确认与权限**：工具按风险分级（只读 / 可写 / 不可逆）：只读直接执行；可写和不可逆默认询问，写文件、写记忆为可写，发送 POST 请求和提交浏览器表单为不可逆，记住 / 忘掉记忆默认允许。可写工具确认时回答 `a` 会把它记入这次会话的授权，之后不再询问；不可逆工具每次都要确认，且不提供一直允许的选项。拒绝或策略拒绝都会作为结果告诉模型；默认拒绝，直接回车也视为不同意。
+- **主动澄清**：Agent 在问题含糊时调用 `ask_user` 向用户提问并可以给出选项；命令行里与确认共用同一个询问队列，显示问题和选项后读取回答。用户没有回答时，Agent 按最合理的理解继续并在回答里说明假设。
+- **暂停与恢复**：`Agent(pausable=True)` 在需要确认却没有确认回调、或 `ask_user` 没有直接询问回调时返回 `outcome="paused"` 的 `PausedRun`，保留消息历史、已完成的调用结果和等待答复的中断；`Agent.resume` / `resume_agent` 按调用 id 提交 `{"approved": true}`（可带 `"always": true` 加入授权）或 `{"answer": "..."}` 后继续执行，工具结果按原顺序补进历史。`RunStore` 与 `run_resumable` / `resume_run` 把暂停现场和授权保存成 JSON，恢复后再次暂停会更新文件，执行完成自动删除。
 - **MCP 工具**：工具名会加上 `服务器名__工具名` 前缀；只有配置了 `trust` 或服务器声明只读（`readOnlyHint`）的工具才免于确认；`/mcp` 可查看连接状态、协议版本和工具列表。
 - **文件范围**：文件工具的读写范围限制在 `AGENT_WORKSPACE`（默认当前目录下的 `workspace/`）。
 - **记忆与会话**：长期记忆保存在 `.delve/memory/`，每轮正常完成后会话自动保存到 `.delve/sessions/`，启动时可用 `delve --resume <id>` 恢复。
@@ -216,6 +219,23 @@ uv run python -m evals.rag.eval <文档目录> <问答集.json> [k]
 - 问答集是 JSON 数组，每项包含 `question`、`path`、`heading`（答案所在块），可选 `answer` 和 `kind`。
 - 运行后输出向量、关键词、混合、混合 + 重排、改写 + 混合的 recall@k、MRR 和按 `kind` 分组的对比表。
 
+### 研究助手评估
+
+评估研究助手在固定离线环境中的表现：假互联网提供网页与搜索结果，本地示例文档建立索引，每条用例使用独立临时工作目录，不依赖真实搜索或公网。
+
+```bash
+uv run python -m evals.agent.cli --ids web-latency
+uv run python -m evals.agent.cli --name main --repeat 3 --judge
+uv run python -m evals.agent.cli --name pr --baseline evals/baseline.json --report eval-report.md
+```
+
+- 评估集在 `evals/agent/data/research.jsonl`，一行一条 JSON，`//` 开头为注释；`expected` 支持 `facts`（必需事实，每项可为字符串或同义表述数组）、`forbidden`（禁止出现）、`sources`（引用的来源）、`tools`（工具调用顺序，需为子序列）、`max_tool_calls` 和 `unanswerable`（资料里没有答案时必须说明未查到）。
+- 代码评分器按检查项比例打分：`facts_grader`（事实与禁用项）、`citation_grader`（引用来源与格式问题）、`trajectory_grader`（工具顺序、调用次数与重复调用）；`--judge` 增加 LLM 细则评分（切题、准确、诚实、简洁，1–5 分换算为 0–1，0.75 为通过线）。
+- 评估记录保存为 JSON，包含模型、评估集版本（去注释后内容的 SHA-256 前 12 位）、每条结果、用量、耗时与评分。对比基线时只比较共同用例，统计各评分器通过率变化、回归与修复、费用和耗时变化，并按门禁策略检查通过率下降、回归数量、`must-pass` 用例与单条费用涨幅。
+- `evals/agent/graders.py` 还提供成对比较（交换 A/B 位置投票抵消位置偏差）、LLM 评审与人工标注的一致率与 Cohen's kappa 校准（`evals/agent/data/judge-labels.jsonl`），以及多遍运行的可重复性与波动用例统计。
+- `evals/agent/regression.py` 支持模型横评（`bakeoff` / `format_bakeoff`）与分位数耗时统计；`evals/agent/pipeline.py` 的 `evaluate` / `check` 可供脚本直接组合评估、对比与门禁。
+- 当前只提供本地 CLI 与对比报告，不包含 GitHub Actions 等 CI 配置。
+
 ### 记忆与会话恢复
 
 **长期记忆**
@@ -239,7 +259,7 @@ uv run python -m evals.rag.eval <文档目录> <问答集.json> [k]
 
 `/research <问题>` 会使用研究助手 prompt 独立运行一次 Agent：
 
-- 组装内置、网页、浏览器、本地文档、记忆与 MCP 工具；同名工具只保留第一个，过长的结果写入 `.context/results/`。
+- 组装内置、网页、浏览器、本地文档、记忆、计划、Skills、主动提问与 MCP 工具；同名工具只保留第一个，过长的结果写入 `.context/results/`。
 - 把日期和记忆作为动态信息放在问题前面，最多运行 15 步。
 - 本轮查过网页（含浏览器操作）或本地文档时，回答必须带 `[编号]` 引用。
 - 回答结束后按首次引用顺序附上「来源：」列表：本地文档显示为 `本地文档 路径`，网页显示标题和网址。
@@ -247,6 +267,7 @@ uv run python -m evals.rag.eval <文档目录> <问答集.json> [k]
 - 检查不通过时输出 `（引用检查：……）`，不影响本次研究完成。
 - `research(..., verify=True)` 或传入 `VerifyConfig` 可在查过资料且正常完成后执行核查与修改：先核查，发现问题就把问题句子与来源原文交回模型修改，再重新核查；没有问题时停止、轮数用完停止、修改后问题没有变少时停止并保留问题最少的一版。默认最多修改 2 轮，可用 `judge` 指定核查模型。
 - `research(..., subagents=True)` 或传入 `SubagentConfig` 会加上 `delegate_research` 工具并把 system prompt 换成编排者 prompt：主 Agent 拆分互不依赖的子问题，子 Agent 并行调研并只交回精简结论；`SubagentConfig` 可配置子 Agent 模型、并发数、单次任务数、步数与结论长度上限。返回结果分别给出主 Agent、子 Agent 与合计用量；未派出子 Agent 时合计等于主 Agent 用量。
+- `research(..., policy=..., grants=..., ask=...)` 把权限策略、会话授权和主动提问回调传给 Agent，命令行因此使用同一套确认与提问行为。
 - 命令行的 `/verify` 核查上一个回答；`/research` 默认只做格式检查，不自动修改回答。
 
 ## 当前结构
@@ -257,14 +278,16 @@ delve/
 ├── .env.example              # 环境变量模板
 ├── src/delve/
 │   ├── __init__.py / __main__.py            # 入口，转发到 cli.main
-│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、浏览器工具与退出关闭、技能与 AGENTS.md 加载、记忆与会话目录、计划板、会话循环、自动保存与 --resume 恢复、/verify 核查处理与中断处理）、commands.py（/model /cost /memory /sessions /resume /research /verify /context /compact /sources /plan /skills /mcp /clear 等命令）、research.py（一次性研究流程、工具去重、引用核查修改与子 Agent 编排选项）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
+│   ├── cli/                  # 命令行交互：app.py（入口装配、本地文档索引同步、浏览器工具与退出关闭、技能与 AGENTS.md 加载、记忆与会话目录、计划板、权限策略与会话授权、确认和主动提问回调、会话循环、自动保存与 --resume 恢复、/verify 核查处理与中断处理）、commands.py（/model /cost /memory /sessions /resume /research /verify /context /compact /sources /plan /skills /permissions /mcp /clear 等命令）、research.py（一次性研究流程、工具去重、引用核查修改与子 Agent 编排选项）、render.py（流式打印、工具调用行、来源、用量与文案）、config.py（环境变量读取）
 │   ├── core/                 # Agent 核心（只依赖自身）
-│   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏
+│   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏、暂停现场与按答复恢复
+│   │   ├── permissions.py    # 工具风险等级、权限策略与授权判断：risk_of / decide / describe_risk
+│   │   ├── run_store.py      # 暂停运行的保存与恢复：JSON 持久化、待答复描述、run_resumable / resume_run
 │   │   ├── session.py        # 多轮对话会话：历史延续与清空、累计用量、中途切换模型、历史自动压缩、从保存状态恢复
 │   │   ├── session_store.py  # 会话持久化：原子写入、版本与 id 校验、列表容错、中断历史修补
 │   │   ├── memory.py         # 长期记忆：敏感信息检查、Markdown 序列化与解析、文件式记忆库、过期清理、记忆动态信息
 │   │   ├── clock.py          # UTC 时间戳格式化与解析
-│   │   ├── tool.py           # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、错误引导、并行执行、长结果落盘
+│   │   ├── tool.py           # 工具定义与执行：Pydantic 参数校验、自定义 JSON Schema、风险与权限审批、中断信号、错误引导、并行执行、长结果落盘
 │   │   ├── parallel.py       # 并发执行器：map_limit()（并发上限、结果按输入顺序、单项失败不影响其他项、取消未开始项）与 fulfilled()
 │   │   ├── context.py        # 上下文工程：token 估算、按预算组装与整轮裁剪历史、动态信息
 │   │   ├── compact/          # 长上下文维护：prune.py（清理旧工具输出与历史 token 统计）、summary.py（摘要压缩）
@@ -280,7 +303,7 @@ delve/
 │   │   ├── retry.py          # 错误分类与重试包装：with_retry()、退避、Retry-After、单次调用超时
 │   │   ├── sse.py            # 手写 SSE 解析器
 │   │   └── errors.py         # ModelError / NetworkError 与响应到错误的转换
-│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、browser（browser_open / browser_click / browser_type / browser_read）、remember / forget / recall（memory.py）、update_plan 与计划校验/格式化（plan.py）、skills（SKILL.md 解析与校验、目录加载、load_skill / read_skill_file、AGENTS.md 与 system prompt 组装）、tool_search（search_tools 与按需加载工具）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）、subagent（run_subagent、delegate_research 工具与工具白名单、用量汇总）
+│   ├── tools/                # 工具定义与统一注册：calculator、read_file / write_file、http_request、web_search / fetch_page（web.py）、browser（browser_open / browser_click / browser_type / browser_read）、remember / forget / recall（memory.py）、ask_user（ask_user.py）、update_plan 与计划校验/格式化（plan.py）、skills（SKILL.md 解析与校验、目录加载、load_skill / read_skill_file、AGENTS.md 与 system prompt 组装）、tool_search（search_tools 与按需加载工具）、docs（search_docs / grep_docs / read_doc，配置 DOCS_DIR 时由 CLI 注册）、subagent（run_subagent、delegate_research 工具与工具白名单、用量汇总）
 │   ├── integrations/         # 外部接入：
 │   │   ├── browser/          # 浏览器接入：页面接口与快照类型（page.py）、网址与域名策略（policy.py）、启动本机 Chrome 与请求拦截（chrome.py）
 │   │   ├── mcp/              # 配置解析与环境变量展开（config.py）、工具转换与审批规则（tools.py）、官方 SDK 连接（client.py）、多服务器状态与容错（host.py）
@@ -288,7 +311,7 @@ delve/
 │   │   ├── search.py         # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择
 │   │   └── html.py           # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
 │   └── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、对话模型重排（rerank.py）、grep（grep.py）、增量索引与检索命令行（indexer.py）
-├── evals/                    # 评估（不在主链路上）：rag/eval.py（检索对比）、rag/rewrite.py（查询改写）、rag/qa.json 与 rag/docs/（示例问答集与文档）、runs/（运行结果）
+├── evals/                    # 评估（不在主链路上）：agent/（研究助手评估：评估集与标注、运行器、代码与 LLM 评分器、基线/回归/门禁、模型横评、固定离线环境与命令行）、rag/eval.py（检索对比）、rag/rewrite.py（查询改写）、rag/qa.json 与 rag/docs/（示例问答集与文档）、runs/（运行结果）
 ├── skills/                   # 示例 skill：vendor-comparison、fact-check
 └── tests/                    # 主链路离线测试（pytest），按 src/delve 分层；tests/evals/ 放评估相关测试，tests/fixtures/ 放本地 MCP 夹具，tests/helpers/ 放假模型、模拟服务与假浏览器
 ```

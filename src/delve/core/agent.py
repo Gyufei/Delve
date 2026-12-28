@@ -1,14 +1,19 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
+from pydantic import BaseModel, ValidationError
+
+from .permissions import PermissionPolicy
 from .prompts import SYSTEM_PROMPT
 from .tool import (
     ApprovalRequest,
+    Interrupt,
     Tool,
     ToolContext,
     ToolResult,
+    execute_tool,
     run_tool_calls,
     to_tool_definition,
 )
@@ -42,12 +47,29 @@ AgentCode = Literal[
 
 Action = Literal["continue", "finish", "abort"]
 
+Resolution = dict[str, Any]
+
 
 @dataclass
 class _Decision:
     action: Action
     outcome: Outcome = "ok"
     code: AgentCode | None = None
+
+
+class PausedCall(BaseModel):
+    call: ToolCall
+    result: ToolResult | None = None
+    interrupt: Interrupt | None = None
+
+
+class PausedRun(BaseModel):
+    messages: list[Message]
+    calls: list[PausedCall]
+    steps: int
+    usage: Usage
+    seen: list[tuple[str, int]]
+    tool_errors: int
 
 
 @dataclass
@@ -59,6 +81,16 @@ class AgentResult:
     steps: int
     usage: Usage
     messages: list[Message]
+    paused: PausedRun | None = None
+
+
+@dataclass
+class _LoopState:
+    messages: list[Message]
+    steps: int
+    usage: Usage
+    seen: dict[str, int]
+    tool_errors: int
 
 
 def _decide_reply(reply: AssistantMessage, finish_reason: str) -> _Decision:
@@ -115,6 +147,10 @@ class Agent:
         on_tool_call: Callable[[ToolCall, ToolResult], None] | None = None,
         history: list[Message] | None = None,
         confirm: Callable[[ApprovalRequest], bool] | None = None,
+        policy: PermissionPolicy | None = None,
+        grants: set[str] | None = None,
+        pausable: bool = False,
+        ask: Callable[[str, list[str] | None], str] | None = None,
     ) -> None:
         self.model = model
         self.tools = tools
@@ -128,50 +164,87 @@ class Agent:
         self.on_tool_call = on_tool_call
         self.history = history
         self.confirm = confirm
+        self.policy = policy
+        self.grants = grants
+        self.pausable = pausable
+        self.ask = ask
 
-    def run(self, question: str) -> AgentResult:
-        if self.history:
-            messages: list[Message] = [*self.history, UserMessage(content=question)]
-        else:
-            messages = [
-                SystemMessage(content=self.system_prompt),
-                UserMessage(content=question),
-            ]
+    def _tool_context(self) -> ToolContext:
+        return ToolContext(
+            confirm=self.confirm,
+            policy=self.policy,
+            grants=self.grants,
+            pausable=self.pausable,
+            ask=self.ask,
+        )
+
+    def _loop(
+        self,
+        state: _LoopState,
+        resumed: tuple[list[ToolCall], list[ToolResult]] | None = None,
+    ) -> AgentResult:
         options = ChatOptions(on_text=self.on_text, on_reasoning=self.on_reasoning)
-        seen: dict[str, int] = {}
-        usage = empty_usage()
-        tool_errors = 0
+        messages = state.messages
         answer = ""
         finish_reason = ""
-        steps = 0
         pending: list[ToolCall] = []
 
         def finish(
-            outcome: Outcome, code: AgentCode | None = None
+            outcome: Outcome,
+            code: AgentCode | None = None,
+            paused: PausedRun | None = None,
         ) -> AgentResult:
-            for call in pending:
-                messages.append(
-                    ToolMessage(tool_call_id=call.id, content="没有执行：Agent 已经停止")
-                )
+            if paused is None:
+                for call in pending:
+                    messages.append(
+                        ToolMessage(
+                            tool_call_id=call.id,
+                            content="没有执行：Agent 已经停止",
+                        )
+                    )
             return AgentResult(
                 outcome=outcome,
                 code=code,
                 answer=answer,
                 finish_reason=finish_reason,
-                steps=steps,
-                usage=usage,
+                steps=state.steps,
+                usage=state.usage,
                 messages=messages,
+                paused=paused,
             )
 
-        while steps < self.max_steps:
-            steps += 1
+        def settle(
+            calls: list[ToolCall], results: list[ToolResult]
+        ) -> tuple[Outcome, AgentCode | None] | None:
+            nonlocal pending
+            for call, tool_result in zip(calls, results):
+                if self.on_tool_call:
+                    self.on_tool_call(call, tool_result)
+                messages.append(
+                    ToolMessage(tool_call_id=call.id, content=tool_result.content)
+                )
+            pending = []
+            action, state.tool_errors = _decide_tools(
+                results, state.tool_errors, self.max_tool_errors
+            )
+            if action == "abort":
+                return ("blocked", "tool_error_limit")
+            return None
+
+        if resumed is not None:
+            settled = settle(resumed[0], resumed[1])
+            if settled is not None:
+                return finish(*settled)
+
+        while state.steps < self.max_steps:
+            state.steps += 1
             # 每一步都重新生成工具定义：search_tools 可能刚往 tools 里加了新工具
             tools = [to_tool_definition(tool) for tool in self.tools]
             result = self.model.chat(
                 ChatRequest(messages=messages, tools=tools or None),
                 options,
             )
-            usage = add_usage(usage, result.usage)
+            state.usage = add_usage(state.usage, result.usage)
             if self.on_usage:
                 self.on_usage(result.usage)
             reply = result.message
@@ -186,28 +259,164 @@ class Agent:
 
             for call in calls:
                 key = call_key(call)
-                count = seen.get(key, 0) + 1
+                count = state.seen.get(key, 0) + 1
                 if count > self.max_repeats:
                     return finish("blocked", "repeated_calls")
-                seen[key] = count
+                state.seen[key] = count
 
-            results = run_tool_calls(self.tools, calls, ToolContext(confirm=self.confirm))
-            for call, tool_result in zip(calls, results):
-                if self.on_tool_call:
-                    self.on_tool_call(call, tool_result)
-                messages.append(ToolMessage(tool_call_id=call.id, content=tool_result.content))
-            pending = []
-
-            action, tool_errors = _decide_tools(
-                results, tool_errors, self.max_tool_errors
+            results = run_tool_calls(
+                self.tools, calls, self._tool_context()
             )
-            if action == "abort":
-                return finish("blocked", "tool_error_limit")
+            if any(item.interrupt is not None for item in results):
+                paused = PausedRun(
+                    messages=list(messages),
+                    calls=[
+                        PausedCall(
+                            call=call,
+                            result=(
+                                None
+                                if tool_result.interrupt is not None
+                                else tool_result
+                            ),
+                            interrupt=tool_result.interrupt,
+                        )
+                        for call, tool_result in zip(calls, results)
+                    ],
+                    steps=state.steps,
+                    usage=state.usage,
+                    seen=list(state.seen.items()),
+                    tool_errors=state.tool_errors,
+                )
+                return finish("paused", paused=paused)
+
+            settled = settle(calls, results)
+            if settled is not None:
+                return finish(*settled)
 
         return finish("blocked", "max_steps")
 
+    def run(self, question: str) -> AgentResult:
+        if self.history:
+            messages: list[Message] = [*self.history, UserMessage(content=question)]
+        else:
+            messages = [
+                SystemMessage(content=self.system_prompt),
+                UserMessage(content=question),
+            ]
+        return self._loop(
+            _LoopState(
+                messages=messages,
+                steps=0,
+                usage=empty_usage(),
+                seen={},
+                tool_errors=0,
+            )
+        )
+
+    def resume(
+        self,
+        paused: PausedRun,
+        resolutions: dict[str, Resolution],
+    ) -> AgentResult:
+        missing = [
+            item
+            for item in paused.calls
+            if item.interrupt is not None
+            and item.call.id not in resolutions
+        ]
+        if missing:
+            ids = "、".join(item.call.id for item in missing)
+            raise ValueError(f"还有 {len(missing)} 个工具调用在等答复：{ids}")
+        context = self._tool_context()
+        results: list[ToolResult] = []
+        for item in paused.calls:
+            call = item.call
+            if item.result is not None:
+                results.append(item.result)
+                continue
+            interrupt = item.interrupt
+            if interrupt is None:
+                raise ValueError(f"工具调用 {call.id} 没有结果，也没有中断")
+            resolution = resolutions[call.id]
+            if interrupt.kind == "input":
+                if "answer" not in resolution:
+                    raise ValueError(
+                        f"{call.id} 在等用户回答问题，答复要写成 {{ answer }}"
+                    )
+                results.append(
+                    ToolResult(content=f"用户回答：{resolution['answer']}")
+                )
+                continue
+            if "approved" not in resolution:
+                raise ValueError(
+                    f"{call.id} 在等用户批准，答复要写成 {{ approved }}"
+                )
+            if not resolution["approved"]:
+                results.append(
+                    ToolResult(
+                        content=(
+                            "用户没有同意执行这个操作。不要换个参数再试同样的操作，"
+                            "可以换个办法，或者问问用户"
+                        ),
+                        outcome="blocked",
+                        code="permission_denied",
+                        metadata={"tool": call.function.name},
+                    )
+                )
+                continue
+            if resolution.get("always") and self.grants is not None:
+                self.grants.add(call.function.name)
+            tool = next(
+                (item for item in self.tools if item.name == call.function.name),
+                None,
+            )
+            if tool is None:
+                results.append(
+                    ToolResult(
+                        content=f"工具 {call.function.name} 已经不在了",
+                        outcome="error",
+                        code="tool_not_found",
+                        metadata={"tool": call.function.name},
+                    )
+                )
+                continue
+            try:
+                parsed = tool.schema.model_validate(interrupt.input)
+            except ValidationError as exc:
+                results.append(
+                    ToolResult(
+                        content=f"工具执行出错：{exc}",
+                        outcome="error",
+                        code="invalid_arguments",
+                        metadata={"tool": tool.name},
+                    )
+                )
+                continue
+            results.append(execute_tool(tool, parsed, context))
+        state = _LoopState(
+            messages=list(paused.messages),
+            steps=paused.steps,
+            usage=paused.usage,
+            seen=dict(paused.seen),
+            tool_errors=paused.tool_errors,
+        )
+        return self._loop(
+            state,
+            resumed=([item.call for item in paused.calls], results),
+        )
+
+
+def resume_agent(
+    paused: PausedRun,
+    resolutions: dict[str, Resolution],
+    agent: Agent,
+) -> AgentResult:
+    return agent.resume(paused, resolutions)
+
 
 def describe_status(result: AgentResult) -> str:
+    if result.outcome == "paused":
+        return "暂停了，在等用户批准或者回答问题"
     if result.outcome == "ok":
         return ""
     if result.code == "max_steps":

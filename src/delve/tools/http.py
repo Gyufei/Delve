@@ -41,6 +41,7 @@ def create_http_tool(timeout_ms: int = 10_000, max_chars: int = 8000) -> Tool:
         schema=HttpRequestInput,
         execute=http_request,
         requires_approval=lambda input: input.method == "POST",
+        risk=lambda input: "irreversible" if input.method == "POST" else "read",
     )
 
 

@@ -5,6 +5,7 @@ from datetime import datetime
 from ..core.agent import Agent, AgentResult
 from ..core.context import format_question
 from ..core.memory import MemoryStore, memory_section
+from ..core.permissions import PermissionPolicy
 from ..core.prompts import ORCHESTRATOR_PROMPT, RESEARCH_PROMPT, date_section
 from ..core.tool import ApprovalRequest, Tool, ToolResult
 from ..core.types import Model, ToolCall
@@ -115,6 +116,9 @@ def research(
     on_reasoning: Callable[[str], None] | None = None,
     on_tool_call: Callable[[ToolCall, ToolResult], None] | None = None,
     confirm: Callable[[ApprovalRequest], bool] | None = None,
+    policy: PermissionPolicy | None = None,
+    grants: set[str] | None = None,
+    ask: Callable[[str, list[str] | None], str] | None = None,
     max_steps: int = 15,
     verify: bool | VerifyConfig | dict[str, object] | None = None,
     subagents: bool | SubagentConfig | dict[str, object] | None = None,
@@ -158,6 +162,9 @@ def research(
         on_reasoning=on_reasoning,
         on_tool_call=on_tool_call,
         confirm=confirm,
+        policy=policy,
+        grants=grants,
+        ask=ask,
     ).run(format_question(dynamic, question))
     researched = used_research_tools(result.messages)
     verification = (

@@ -12,6 +12,11 @@ from ..core.agent import describe_status
 from ..core.clock import format_timestamp
 from ..core.context import ContextBudget
 from ..core.memory import create_memory_store, memory_section
+from ..core.permissions import (
+    DEFAULT_POLICY,
+    PermissionPolicy,
+    describe_risk,
+)
 from ..core.prompts import ORCHESTRATOR_PROMPT, RESEARCH_PROMPT, date_section
 from ..core.session import (
     CompactConfig,
@@ -42,6 +47,7 @@ from ..integrations.web import (
 from ..llm.providers import Provider, create_model, provider_from_env
 from ..llm.retry import RetryInfo, RetryOptions, classify_error, with_retry
 from ..tools import create_tools
+from ..tools.ask_user import ask_user as ask_user_tool
 from ..tools.browser import BrowserToolsOptions, create_browser_tools
 from ..tools.memory import create_memory_tools
 from ..tools.plan import create_plan_board, create_plan_tool, format_plan
@@ -113,6 +119,7 @@ def run_cli(
     sessions_dir: str | Path | None = None,
     resume: str | None = None,
     browser: BrowserBackend | None = None,
+    policy: PermissionPolicy | None = None,
 ) -> Session:
     def write(text: str) -> None:
         output_stream.write(text)
@@ -181,6 +188,8 @@ def run_cli(
         return with_retry(create_model(name), RetryOptions(on_retry=on_retry))
 
     window = context_window if context_window is not None else context_window_from_env()
+    resolved_policy = policy if policy is not None else DEFAULT_POLICY
+    grants: set[str] = set()
     plan = create_plan_board()
     browser_tools = (
         create_browser_tools(
@@ -199,6 +208,7 @@ def run_cli(
                 *create_memory_tools(memory_store),
                 create_plan_tool(plan),
                 *(create_skill_tools(skills) if skills else []),
+                ask_user_tool,
                 *(mcp.tools if mcp is not None else []),
             ]
         ),
@@ -293,6 +303,8 @@ def run_cli(
         current_session_id=lambda: session_id,
         research=lambda question: run_research(question),
         verify=lambda: run_verify(),
+        policy=resolved_policy,
+        grants=grants,
     )
 
     def count_cost(usage: Usage) -> None:
@@ -307,9 +319,29 @@ def run_cli(
 
     def confirm(request: ApprovalRequest) -> bool:
         with approval_lock:
-            write(f"\n要执行 {request.tool} {summarize(request.input)}\n")
-            answer = ask("允许吗？(y/N) ")
-            return answer is not None and answer.strip().lower() in ("y", "yes")
+            write(
+                f"\n要执行 {request.tool} {summarize(request.input)}"
+                f"（{describe_risk(request.risk)}）\n"
+            )
+            always = request.risk != "irreversible"
+            answer = ask(
+                "允许吗？(y 允许 / a 这次会话里都允许 / N 不允许) "
+                if always
+                else "允许吗？(y/N) "
+            )
+            reply = answer.strip().lower() if answer is not None else ""
+            if always and reply == "a":
+                grants.add(request.tool)
+            return reply in ("y", "yes") or (always and reply == "a")
+
+    def ask_user_prompt(
+        question: str, options: list[str] | None = None
+    ) -> str:
+        with approval_lock:
+            suffix = f"（{' / '.join(options)}）" if options else ""
+            write(f"\n{question}{suffix}\n")
+            answer = ask("你的回答 > ")
+            return answer or ""
 
     def format_display_tool_call(call, tool_result) -> str:
         if call.function.name == "update_plan" and tool_result.outcome == "ok":
@@ -338,6 +370,9 @@ def run_cli(
                     on_tool_call=on_tool_call,
                     on_usage=count_cost,
                     confirm=confirm,
+                    policy=resolved_policy,
+                    grants=grants,
+                    ask=ask_user_prompt,
                     dynamic=dynamic,
                     on_compact=lambda info: write(f"{describe_compact(info)}\n\n"),
                 ),
@@ -413,6 +448,9 @@ def run_cli(
                     "tool", format_display_tool_call(call, tool_result)
                 ),
                 confirm=confirm,
+                policy=resolved_policy,
+                grants=grants,
+                ask=ask_user_prompt,
                 subagents=use_subagents,
                 on_subagent=on_subagent if use_subagents else None,
                 system_prompt=orchestrator_prompt if use_subagents else system_prompt,

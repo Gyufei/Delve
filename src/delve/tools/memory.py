@@ -80,12 +80,14 @@ def create_memory_tools(store: MemoryStore) -> list[Tool]:
             ),
             schema=RememberInput,
             execute=remember,
+            risk="write",
         ),
         define_tool(
             name="forget",
             description="忘掉一条记忆。用户说某件事不对了、不用再记了，或者要求忘掉时用",
             schema=ForgetInput,
             execute=forget,
+            risk="write",
         ),
         define_tool(
             name="recall",

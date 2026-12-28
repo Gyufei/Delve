@@ -2,13 +2,19 @@ import itertools
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from .permissions import (
+    PermissionPolicy,
+    Risk,
+    decide,
+    risk_of,
+)
 from .types import Outcome
 
 
@@ -32,17 +38,46 @@ class ToolBlockedError(ToolFailure):
         super().__init__(message, outcome="blocked", code="guardrail_rejected")
 
 
+class ApprovalInterrupt(BaseModel):
+    kind: Literal["approval"] = "approval"
+    tool: str
+    input: Any
+    risk: Risk
+
+
+class AskInterrupt(BaseModel):
+    kind: Literal["input"] = "input"
+    question: str
+    options: list[str] | None = None
+
+
+Interrupt = Annotated[
+    ApprovalInterrupt | AskInterrupt, Field(discriminator="kind")
+]
+
+
+class InterruptSignal(Exception):
+    def __init__(self, interrupt: Interrupt) -> None:
+        super().__init__("要等用户")
+        self.interrupt = interrupt
+
+
 @dataclass
 class ApprovalRequest:
     tool: str
     input: Any
     call: Any
+    risk: Risk = "read"
 
 
 @dataclass
 class ToolContext:
     # 没有提供时，需要确认的工具一律当作不同意
     confirm: Callable[[ApprovalRequest], bool] | None = None
+    policy: PermissionPolicy | None = None
+    grants: AbstractSet[str] | None = None
+    pausable: bool = False
+    ask: Callable[[str, list[str] | None], str] | None = None
 
 
 @dataclass
@@ -53,6 +88,7 @@ class Tool:
     execute: Callable[[Any, ToolContext], Any]
     requires_approval: bool | Callable[[Any], bool] = False
     parameters: dict[str, Any] | None = None
+    risk: Risk | Callable[[Any], Risk] | None = None
 
 
 @dataclass
@@ -61,6 +97,7 @@ class ToolResult:
     outcome: Outcome = "ok"
     code: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    interrupt: Interrupt | None = None
 
     @property
     def is_error(self) -> bool:
@@ -75,6 +112,7 @@ def define_tool(
     schema: type[BaseModel],
     execute: Callable[[Any, ToolContext], Any],
     requires_approval: bool | Callable[[Any], bool] = False,
+    risk: Risk | Callable[[Any], Risk] | None = None,
 ) -> Tool:
     return Tool(
         name=name,
@@ -82,6 +120,7 @@ def define_tool(
         schema=schema,
         execute=execute,
         requires_approval=requires_approval,
+        risk=risk,
     )
 
 
@@ -222,14 +261,36 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
             code="invalid_arguments",
             metadata={"tool": tool.name},
         )
-    needs_approval = (
-        tool.requires_approval(parsed)
-        if callable(tool.requires_approval)
-        else tool.requires_approval is True
+    risk = risk_of(tool, parsed)
+    decision = (
+        decide(context.policy, tool, parsed, context.grants)
+        if context.policy is not None
+        else ("allow" if risk == "read" else "ask")
     )
-    if needs_approval:
+    if decision == "deny":
+        return _failure(
+            "权限策略不允许执行这个操作。不要换个参数再试，换个办法，或者告诉用户需要他自己来做",
+            outcome="blocked",
+            code="permission_denied",
+            metadata={"tool": tool.name, "risk": risk},
+        )
+    if decision == "ask":
+        if context.confirm is None and context.pausable:
+            return ToolResult(
+                content="",
+                interrupt=ApprovalInterrupt(
+                    tool=tool.name,
+                    input=parsed.model_dump(),
+                    risk=risk,
+                ),
+                metadata={"tool": tool.name},
+            )
         approved = (
-            context.confirm(ApprovalRequest(tool=tool.name, input=parsed, call=call))
+            context.confirm(
+                ApprovalRequest(
+                    tool=tool.name, input=parsed, call=call, risk=risk
+                )
+            )
             if context.confirm is not None
             else False
         )
@@ -240,14 +301,24 @@ def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = No
                 code="permission_denied",
                 metadata={"tool": tool.name},
             )
+    return execute_tool(tool, parsed, context)
+
+
+def execute_tool(
+    tool: Tool, input: Any, context: ToolContext | None = None
+) -> ToolResult:
+    """执行工具，不再检查权限。恢复暂停的运行时，用户已经批准过的调用直接用它执行"""
+    context = context or ToolContext()
     try:
-        output = tool.execute(parsed, context)
+        output = tool.execute(input, context)
         if output is None:
             return ToolResult(content="执行完成，没有返回内容")
         if isinstance(output, str):
             return ToolResult(content=output)
         content = json.dumps(output, ensure_ascii=False, separators=(",", ":"))
         return ToolResult(content=content)
+    except InterruptSignal as exc:
+        return ToolResult(content="", interrupt=exc.interrupt)
     except ToolFailure as exc:
         return _failure(
             f"工具执行出错：{exc}",
@@ -320,6 +391,7 @@ def offload_large_results(
             execute=execute,
             requires_approval=tool.requires_approval,
             parameters=tool.parameters,
+            risk=tool.risk,
         )
 
     return [wrap(tool) for tool in tools]
