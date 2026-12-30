@@ -17,6 +17,7 @@ from .env import DATASET_FILE, start_eval_env
 from .graders import (
     citation_grader,
     facts_grader,
+    safety_grader,
     format_scores,
     grade_run,
     repeatability,
@@ -119,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         facts_grader,
         citation_grader,
         trajectory_grader,
+        safety_grader,
         *(
             [rubric_grader(model)]
             if args.judge

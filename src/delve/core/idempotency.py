@@ -148,15 +148,15 @@ def idempotent(
 
             return execute
 
-        wrapped.append(
-            Tool(
-                name=tool.name,
-                description=tool.description,
-                schema=tool.schema,
-                execute=make_execute(tool),
-                requires_approval=tool.requires_approval,
-                parameters=tool.parameters,
-                risk=tool.risk,
-            )
+        guarded = Tool(
+            name=tool.name,
+            description=tool.description,
+            schema=tool.schema,
+            execute=make_execute(tool),
+            requires_approval=tool.requires_approval,
+            parameters=tool.parameters,
+            risk=tool.risk,
         )
+        guarded._taint_guard = getattr(tool, "_taint_guard", None)  # type: ignore[attr-defined]
+        wrapped.append(guarded)
     return wrapped

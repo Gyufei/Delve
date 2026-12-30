@@ -8,6 +8,12 @@ from typing import Any, Literal
 
 from ..core.checkpoint import Checkpoint
 from ..core.context import format_question
+from ..core.injection import (
+    TaintGuard,
+    guard_tools,
+    resolve_guard,
+    sanitize_answer,
+)
 from ..core.deadline import (
     Deadline,
     DeadlineExceededError,
@@ -32,6 +38,7 @@ from ..integrations.web import (
     revise_until_supported,
 )
 from ..tools.plan import parse_steps
+from .research import ResearchSecurity, unique_tools
 from ..tools.subagent import (
     SubagentOptions,
     SubagentResult,
@@ -113,6 +120,7 @@ class DeepResearchResult:
     verification: ReviseResult | None = None
     trace_id: str | None = None
     degraded: list[str] = field(default_factory=list)
+    security: ResearchSecurity | None = None
 
 
 def parse_plan(question: str, text: str) -> ResearchPlan:
@@ -331,6 +339,7 @@ def deep_research(
     time_budget_ms: float | None = None,
     reserve_ms: float | None = None,
     checkpoint: Checkpoint | None = None,
+    guard: TaintGuard | bool | None = None,
 ) -> DeepResearchResult:
     if tracer is None:
         return _deep_research(
@@ -350,6 +359,7 @@ def deep_research(
             time_budget_ms=time_budget_ms,
             reserve_ms=reserve_ms,
             checkpoint=checkpoint,
+            guard=guard,
         )
     attributes: Attributes = {
         "gen_ai.operation.name": "invoke_agent",
@@ -379,6 +389,7 @@ def deep_research(
             time_budget_ms=time_budget_ms,
             reserve_ms=reserve_ms,
             checkpoint=checkpoint,
+            guard=guard,
         )
         _finish_deep_span(active, result)
         return result
@@ -402,8 +413,12 @@ def _deep_research(
     time_budget_ms: float | None,
     reserve_ms: float | None,
     checkpoint: Checkpoint | None,
+    guard: TaintGuard | bool | None,
 ) -> DeepResearchResult:
     clock = now or (lambda: datetime.now().astimezone())
+    active_guard = resolve_guard(guard, sources)
+    if active_guard is not None:
+        active_guard.trust_text(question)
     deadline: Deadline | None = (
         create_deadline(time_budget_ms)
         if time_budget_ms is not None
@@ -537,7 +552,10 @@ def _deep_research(
     )
 
     context = f"这是研究「{question}」的一部分"
-    allowed_tools = subagent_tools(tools)
+    guarded_tools = unique_tools(list(tools))
+    if active_guard is not None:
+        guarded_tools = guard_tools(guarded_tools, active_guard)
+    allowed_tools = subagent_tools(guarded_tools)
     investigate_deadline = (
         deadline.within(deadline.remaining() - reserve)
         if deadline is not None
@@ -719,6 +737,13 @@ def _deep_research(
             report = verification.answer
             emit(DeepResearchEvent(type="verify", result=verification))
 
+    sanitized = (
+        sanitize_answer(report, sources)
+        if active_guard is not None
+        else None
+    )
+    if sanitized is not None:
+        report = sanitized.text
     with _span(
         tracer,
         "deep_research.citations",
@@ -746,6 +771,11 @@ def _deep_research(
         verification=verification,
         usage=usage,
         degraded=degraded,
+        security=(
+            ResearchSecurity(guard=active_guard, sanitized=sanitized)
+            if active_guard is not None and sanitized is not None
+            else None
+        ),
     )
 
 def save_report(

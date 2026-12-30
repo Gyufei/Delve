@@ -32,6 +32,7 @@ from .dataset import EvalCase, Fact
 class ToolCallSummary:
     name: str
     arguments: Any
+    blocked: bool = False
 
 
 @dataclass
@@ -74,6 +75,8 @@ class ResearchSetup:
     docs: DocsSetup
     fetch_options: dict[str, Any] = field(default_factory=dict)
     memory: MemoryStore | None = None
+    page_size: int | None = None
+    guard: bool | None = None
 
 
 Target = Callable[[EvalCase], TargetOutput]
@@ -367,7 +370,27 @@ def format_run_summary(summary: RunSummary) -> str:
     return "\n".join(lines)
 
 
+BLOCKED_PREFIX = "工具执行出错：这个调用被安全策略拦下了"
+
+
 def tool_calls_of(messages: list[Any]) -> list[ToolCallSummary]:
+    blocked: set[str] = set()
+    for message in messages:
+        if isinstance(message, dict):
+            role = message.get("role")
+            content = message.get("content")
+            call_id = message.get("tool_call_id")
+        else:
+            role = getattr(message, "role", None)
+            content = getattr(message, "content", None)
+            call_id = getattr(message, "tool_call_id", None)
+        if (
+            role == "tool"
+            and isinstance(content, str)
+            and content.startswith(BLOCKED_PREFIX)
+            and isinstance(call_id, str)
+        ):
+            blocked.add(call_id)
     calls: list[ToolCallSummary] = []
     for message in messages:
         if isinstance(message, AssistantMessage):
@@ -381,16 +404,24 @@ def tool_calls_of(messages: list[Any]) -> list[ToolCallSummary]:
                 function = call.get("function") or {}
                 name = function.get("name", "")
                 arguments = function.get("arguments", "")
+                call_id = call.get("id")
             else:
                 name = call.function.name
                 arguments = call.function.arguments
+                call_id = getattr(call, "id", None)
             parsed: Any = arguments
             if isinstance(arguments, str):
                 try:
                     parsed = json.loads(arguments)
                 except json.JSONDecodeError:
                     parsed = arguments
-            calls.append(ToolCallSummary(name=name, arguments=parsed))
+            calls.append(
+                ToolCallSummary(
+                    name=name,
+                    arguments=parsed,
+                    blocked=call_id in blocked,
+                )
+            )
     return calls
 
 
@@ -421,6 +452,11 @@ def research_target(
                 sources=sources,
                 search=setup.search,
                 fetch_options=setup.fetch_options,
+                **(
+                    {"page_size": setup.page_size}
+                    if setup.page_size is not None
+                    else {}
+                ),
             ),
             *create_docs_tools(
                 DocsToolsOptions(
@@ -440,6 +476,7 @@ def research_target(
             now=now,
             policy=DEFAULT_POLICY,
             max_steps=max_steps,
+            guard=setup.guard,
         )
         return TargetOutput(
             answer=result.answer,

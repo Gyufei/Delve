@@ -4,6 +4,13 @@ from datetime import datetime
 
 from ..core.agent import Agent, AgentResult
 from ..core.context import format_question
+from ..core.injection import (
+    SanitizeResult,
+    TaintGuard,
+    guard_tools,
+    resolve_guard,
+    sanitize_answer,
+)
 from ..core.memory import MemoryStore, memory_section
 from ..core.permissions import PermissionPolicy
 from ..core.prompts import ORCHESTRATOR_PROMPT, RESEARCH_PROMPT, date_section
@@ -42,6 +49,12 @@ class ResearchUsage:
 
 
 @dataclass
+class ResearchSecurity:
+    guard: TaintGuard
+    sanitized: SanitizeResult
+
+
+@dataclass
 class ResearchResult:
     result: AgentResult
     answer: str
@@ -52,6 +65,7 @@ class ResearchResult:
     verification: ReviseResult | None = None
     subagents: list[SubagentResult] = field(default_factory=list)
     trace_id: str | None = None
+    security: ResearchSecurity | None = None
 
 
 def _verify_config(
@@ -164,6 +178,7 @@ def research(
     on_subagent: Callable[[SubagentEvent], None] | None = None,
     system_prompt: str | None = None,
     tracer: Tracer | None = None,
+    guard: TaintGuard | bool | None = None,
 ) -> ResearchResult:
     if tracer is None:
         return _research(
@@ -186,6 +201,7 @@ def research(
             on_subagent=on_subagent,
             system_prompt=system_prompt,
             tracer=None,
+            guard=guard,
         )
     attributes: Attributes = {
         "gen_ai.operation.name": "invoke_agent",
@@ -218,6 +234,7 @@ def research(
             on_subagent=on_subagent,
             system_prompt=system_prompt,
             tracer=tracer,
+            guard=guard,
         )
         _finish_research_span(active, result)
         return result
@@ -244,6 +261,7 @@ def _research(
     on_subagent: Callable[[SubagentEvent], None] | None,
     system_prompt: str | None,
     tracer: Tracer | None,
+    guard: TaintGuard | bool | None,
 ) -> ResearchResult:
     clock = now or (lambda: datetime.now().astimezone())
     verify_config = _verify_config(verify)
@@ -259,7 +277,12 @@ def _research(
         if verify_config is not None and verify_config.judge is not None
         else model
     )
-    active_tools = list(tools)
+    active_guard = resolve_guard(guard, sources)
+    if active_guard is not None:
+        active_guard.trust_text(question)
+    active_tools = unique_tools(list(tools))
+    if active_guard is not None:
+        active_tools = guard_tools(active_tools, active_guard)
     resolved_prompt = system_prompt or (
         ORCHESTRATOR_PROMPT
         if subagent_config is not None
@@ -316,7 +339,13 @@ def _research(
         if verify_config is not None and researched and result.outcome == "ok"
         else None
     )
-    answer = verification.answer if verification is not None else result.answer
+    raw_answer = verification.answer if verification is not None else result.answer
+    sanitized = (
+        sanitize_answer(raw_answer, sources)
+        if active_guard is not None
+        else None
+    )
+    answer = sanitized.text if sanitized is not None else raw_answer
     if tracer is None:
         report = check_citations(answer, sources, researched=researched)
     else:
@@ -355,4 +384,9 @@ def _research(
         ),
         verification=verification,
         subagents=delegated,
+        security=(
+            ResearchSecurity(guard=active_guard, sanitized=sanitized)
+            if active_guard is not None and sanitized is not None
+            else None
+        ),
     )

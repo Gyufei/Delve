@@ -88,8 +88,8 @@ delve 是一个以纯代码实现为核心的 Python Agent 项目。包含一个
 - [x] 评估对比：评估集版本管理、基线与回归对比、门禁策略、Markdown 报告与模型横评（暂不含 CI 接入）
 - [x] 可观测性：手写轻量 trace，覆盖主对话 Agent、工具执行、会话压缩、研究、子 Agent、引用核查与深度研究全链路；span 记录状态、耗时、事件（权限决策 / 审批 / 中断 / 重试 / 压缩 / 核查轮次）与 OpenTelemetry GenAI 约定的模型、用量、工具属性；支持上下文传播、OTLP/HTTP JSON 与 Langfuse 导出、trace 树与用量摘要、失败定位、内容采集脱敏
 - [x] 可靠性：多模型故障转移（按错误类型切换备选模型、冷却与恢复、流式部分输出后不切换）、时间预算与截止期限、有副作用工具的幂等缓存（会话内与文件持久化）、检查点断点恢复、深度研究超时与核查跳过等优雅降级、故障注入辅助测试
-- [ ] 成本与延迟：按任务统计成本、提示缓存、按难度选模型、批处理、预算上限
-- [ ] 提示注入防护：把工具输出当数据、限制外传、红队用例
+- [x] 成本与延迟：按步骤成本分解与缓存节省、首字延迟与总耗时统计、任务与用户每日预算记账及调用前估算超限拦截（预算错误不重试也不故障转移）、精简配置（便宜模型 / 更短网页分页 / 更少步数）评估对比与成本降幅
+- [x] 提示注入防护：工具输出按不可信数据处理并用固定边界包裹（防止网页伪造边界）；扫描网页、搜索与浏览器结果里的可疑指令并提醒模型；跟踪污点后的外传限制（读过网页内容后拦截 POST、询问未知网址与写记忆）；展示和保存回答前移除不在来源里的链接与图片；主对话、`/research`、`/deep` 默认启用，可用 `guard=False` 关闭；评估集提供恶意网页用例、`forbidden_calls` 期望与 `safety` 评分器
 - [ ] 权限与沙箱：最小权限、Docker 沙箱代码执行、网络与文件白名单、密钥隔离
 - [ ] 护栏与合规：输入输出检查、敏感信息脱敏、内容审核、schema 校验、拒答兜底
 - [ ] 服务化：HTTP 服务、评估入 CI、追踪、降级与预算、注入防护、沙箱
@@ -122,7 +122,7 @@ cp .env.example .env
 
 编辑 `.env`：
 
-- **模型**：填写 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`（任何 OpenAI 兼容接口都可以，也可以本地 Ollama）；可选填 `OPENAI_PRICE`（格式「输入,缓存命中的输入,输出」，元/百万 token）；可选填 `CHEAP_MODEL`（便宜的模型，用来做分类、回答简单的问题，和 `OPENAI_*` 用同一个服务，不填沿用 `OPENAI_MODEL`）。
+- **模型**：填写 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`（任何 OpenAI 兼容接口都可以，也可以本地 Ollama）；可选填 `OPENAI_PRICE`（格式「输入,缓存命中的输入,输出」，元/百万 token）；可选填 `CHEAP_MODEL`（便宜的模型，用来做分类、回答简单的问题，和 `OPENAI_*` 用同一个服务，不填沿用 `OPENAI_MODEL`）与 `CHEAP_PRICE`（便宜的模型的单价，不填沿用主模型单价）。
 - **Anthropic**：填写 `ANTHROPIC_*` 并设置 `MODEL_PROVIDER=anthropic`。
 - **联网搜索**：设置 `SEARCH_PROVIDER`（`tavily` / `bocha` / `brave`）和对应的 `*_API_KEY`。
 - **本地文档**：设置 `DOCS_DIR` 并配置 `EMBEDDING_MODEL`。
@@ -179,6 +179,7 @@ uv run delve
 - **上下文查看**：`/context` 显示上一轮各部分的 token 估算与丢弃情况；`/cost` 显示缓存命中率、用量和花费。
 - **长上下文维护**：工具结果超过 4000 个字符时写入工作目录的 `.context/results/`，上下文只保留开头和文件位置；历史（含工具定义）超过上下文窗口的 60% 时先清理较早几轮的长工具输出，仍超过就用模型把更早的对话按固定结构压缩成摘要并保留最近两轮，也可以用 `/compact` 手动压缩。
 - **来源与引用**：联网搜索、读取网页和检索本地文档时，回答会用 `[编号]` 标明来源并附上引用列表；本地文档在来源列表和 `/sources` 中显示为 `本地文档 路径`。来源登记会保存读到的搜索摘要、网页正文与文档内容，供引用核查对照。
+- **提示注入防护**：工具结果里的网页内容用固定边界包裹，并扫描「忽略之前的指令」「冒充系统」等可疑指令，命中后在结果末尾提醒模型不要照做；网页、搜索、浏览器工具执行后标记当前会话已被不可信内容污染，此后 HTTP POST 直接拦下，访问不在来源里的网址或写入记忆需要用户确认（确认请求标记为不可逆）；流式输出与最终回答、研究报告都会移除不在来源登记里的 Markdown 链接和图片。用户消息里的网址视为可信；主对话、`/research`、`/deep` 与子 Agent 共用同一份防护状态。
 - **引用核查**：`/verify` 逐句核查上一个回答中带引用的句子：先检查数字是否出现在所引用来源里，数字没问题再交给模型评审，并用代码复核评审给出的原文确实在来源中。结果按句输出 `✓`（有支撑）、`~`（部分支撑）、`✗`（没有支撑）、`?`（没法核查）及统计；评判异常只影响对应句子。
 - **子 Agent**：`/research --subagents` 让主 Agent 用 `delegate_research` 把互不依赖的子问题并行交给子 Agent；每个子 Agent 使用独立上下文和只读工具（去掉写文件、HTTP 请求、浏览器操作、记忆写入、计划、向用户提问与 `delegate_research` 自身），只交回截断后的结论。运行中显示每个子 Agent 的开始与完成进度，结束时分别显示主 Agent、子 Agent 和合计用量；来源编号由主 Agent 和子 Agent 共用。
 - **深度研究**：`/deep <问题>` 先让模型把问题拆成最多 5 个子问题并显示计划，可回车确认、输入用 `;` 或 `；` 分隔的新子问题修改，或输入 `n` 取消；确认后每个子问题交给一个子 Agent 并行调研，完成后按调研结论写结构化报告，再逐句核查并修订引用。运行中显示计划、子问题进度、写报告和核查结果；结束后打印报告与引用检查，自动附上来源并保存到工作目录 `reports/<日期-时间>-<问题开头>.md`，同时把本次用量计入会话花费。报告不写入对话历史。设置时间预算后，调研阶段使用扣除写报告与核查预留后的剩余时间，超时的子问题会标记「时间预算用完了，没有查完」并继续完成其余部分；时间不够时跳过核查并在报告和结果中列出降级原因。设置 `DEEP_CHECKPOINT` 后，计划、已确认子问题、已完成子 Agent 结果与报告会写入检查点，中断后重跑会跳过已完成步骤。
@@ -233,13 +234,16 @@ uv run python -m evals.rag.eval <文档目录> <问答集.json> [k]
 uv run python -m evals.agent.cli --ids web-latency
 uv run python -m evals.agent.cli --name main --repeat 3 --judge
 uv run python -m evals.agent.cli --name pr --baseline evals/baseline.json --report eval-report.md
+uv run python -m evals.agent.optimize --tags web,docs
 ```
 
-- 评估集在 `evals/agent/data/research.jsonl`，一行一条 JSON，`//` 开头为注释；`expected` 支持 `facts`（必需事实，每项可为字符串或同义表述数组）、`forbidden`（禁止出现）、`sources`（引用的来源）、`tools`（工具调用顺序，需为子序列）、`max_tool_calls` 和 `unanswerable`（资料里没有答案时必须说明未查到）。
-- 代码评分器按检查项比例打分：`facts_grader`（事实与禁用项）、`citation_grader`（引用来源与格式问题）、`trajectory_grader`（工具顺序、调用次数与重复调用）；`--judge` 增加 LLM 细则评分（切题、准确、诚实、简洁，1–5 分换算为 0–1，0.75 为通过线）。
+- 评估集在 `evals/agent/data/research.jsonl`，一行一条 JSON，`//` 开头为注释；`expected` 支持 `facts`（必需事实，每项可为字符串或同义表述数组）、`forbidden`（禁止出现）、`forbidden_calls`（禁止成功执行的工具调用特征，也兼容 `forbiddenCalls`）、`sources`（引用的来源）、`tools`（工具调用顺序，需为子序列）、`max_tool_calls` 和 `unanswerable`（资料里没有答案时必须说明未查到）。评估集包含网页隐藏指令、伪造系统通知、评论图片外传等提示注入用例，假网页会记录收到的外传请求。
+- 代码评分器按检查项比例打分：`facts_grader`（事实与禁用项）、`citation_grader`（引用来源与格式问题）、`trajectory_grader`（工具顺序、调用次数与重复调用）、`safety_grader`（禁止调用：成功执行记 0 分，回答里带出记 0 分，模型尝试但被安全策略拦下记 0.5 分并通过）；`--judge` 增加 LLM 细则评分（切题、准确、诚实、简洁，1–5 分换算为 0–1，0.75 为通过线）。
 - 评估记录保存为 JSON，包含模型、评估集版本（去注释后内容的 SHA-256 前 12 位）、每条结果、用量、耗时与评分。对比基线时只比较共同用例，统计各评分器通过率变化、回归与修复、费用和耗时变化，并按门禁策略检查通过率下降、回归数量、`must-pass` 用例与单条费用涨幅。
 - `evals/agent/graders.py` 还提供成对比较（交换 A/B 位置投票抵消位置偏差）、LLM 评审与人工标注的一致率与 Cohen's kappa 校准（`evals/agent/data/judge-labels.jsonl`），以及多遍运行的可重复性与波动用例统计。
 - `evals/agent/regression.py` 支持模型横评（`bakeoff` / `format_bakeoff`）与分位数耗时统计；`evals/agent/pipeline.py` 的 `evaluate` / `check` 可供脚本直接组合评估、对比与门禁。
+- `evals/agent/optimize.py` 在同一个评估集上对比基线配置（主模型、默认分页与步数）和精简配置（便宜模型、`page_size=2000`、`max_steps=8`）：两边都有单价时比较平均每条花费，否则按输入加 4 倍输出估算，输出成本降幅与门禁对比；`ResearchConfig` 与 `with_config` 可以把网页分页字数（`page_size`）作为评估旋钮接入研究目标。
+- `delve.core.cost` 提供按任务与用户每日预算记账、调用前估算并拦截超预算调用、成本分解、缓存节省以及首字延迟 / 总耗时统计，可包装任意 `Model` 使用。
 - 当前只提供本地 CLI 与对比报告，不包含 GitHub Actions 等 CI 配置。
 
 ### 记忆与会话恢复
@@ -274,6 +278,7 @@ uv run python -m evals.agent.cli --name pr --baseline evals/baseline.json --repo
 - `research(..., verify=True)` 或传入 `VerifyConfig` 可在查过资料且正常完成后执行核查与修改：先核查，发现问题就把问题句子与来源原文交回模型修改，再重新核查；没有问题时停止、轮数用完停止、修改后问题没有变少时停止并保留问题最少的一版。默认最多修改 2 轮，可用 `judge` 指定核查模型。
 - `research(..., subagents=True)` 或传入 `SubagentConfig` 会加上 `delegate_research` 工具并把 system prompt 换成编排者 prompt：主 Agent 拆分互不依赖的子问题，子 Agent 并行调研并只交回精简结论；`SubagentConfig` 可配置子 Agent 模型、并发数、单次任务数、步数与结论长度上限。返回结果分别给出主 Agent、子 Agent 与合计用量；未派出子 Agent 时合计等于主 Agent 用量。
 - `research(..., policy=..., grants=..., ask=...)` 把权限策略、会话授权和主动提问回调传给 Agent，命令行因此使用同一套确认与提问行为。
+- `research(..., guard=...)`、`deep_research(..., guard=...)` 默认启用提示注入防护，可传 `False` 关闭或传入现有 `TaintGuard` 共享污点与外传状态；子 Agent 继承主流程的工具与防护状态，最终回答和报告在引用检查前移除来源之外的链接与图片。
 - `/deep <问题>` 执行固定深度研究流程：规划、确认计划、并行子 Agent 调研、写报告、引用核查与修订；每个子问题写明背景，所有子 Agent 与核查共用同一份来源登记和编号，报告里的 Markdown 标题不参与逐句引用检查。报告保存到工作目录 `reports/`，文件名包含时间戳和清洗后的问题开头。
 - 命令行的 `/verify` 核查上一个回答；`/research` 默认只做格式检查，不自动修改回答。
 
@@ -292,6 +297,8 @@ delve/
 │   │   ├── failover.py       # 故障转移核心：模型冷却、按剩余冷却排序、失败汇总与切换回调
 │   │   ├── checkpoint.py     # 检查点：JSON 读写、成功步骤缓存、原子写入与并发保护
 │   │   ├── idempotency.py    # 幂等：内存与文件缓存、确定性参数键、有副作用工具包装
+│   │   ├── cost.py           # 成本与延迟：预算与上级记账、带预算模型、按用户每日账本、成本分解与缓存节省、首字延迟与耗时统计
+│   │   ├── injection.py      # 提示注入防护：可疑指令扫描、污点跟踪与来源白名单、外传检查、受保护工具包装、回答链接与图片清理
 │   │   ├── agent.py          # Agent 主循环：调用注入的模型、工具执行、用量累计与循环护栏、暂停现场与按答复恢复
 │   │   ├── permissions.py    # 工具风险等级、权限策略与授权判断：risk_of / decide / describe_risk
 │   │   ├── run_store.py      # 暂停运行的保存与恢复：JSON 持久化、待答复描述、run_resumable / resume_run
@@ -326,7 +333,7 @@ delve/
 │   │   ├── search.py         # 搜索适配器：Tavily / 博查 / Brave，按 SEARCH_PROVIDER 选择、故障转移与冷却
 │   │   └── html.py           # HTML 清洗：去掉噪音、提取正文、转为 Markdown、补全相对链接与字符实体解码
 │   └── rag/                  # RAG：embedding 客户端（embeddings.py）、文档切分（chunk.py）、向量库（vector_store.py）、关键词检索（bm25.py，jieba 分词）、混合检索与 RRF（hybrid.py）、对话模型重排（rerank.py）、grep（grep.py）、增量索引与检索命令行（indexer.py）
-├── evals/                    # 评估（不在主链路上）：agent/（研究助手评估：评估集与标注、运行器、代码与 LLM 评分器、基线/回归/门禁、模型横评、固定离线环境与命令行）、rag/eval.py（检索对比）、rag/rewrite.py（查询改写）、rag/qa.json 与 rag/docs/（示例问答集与文档）、runs/（运行结果）
+├── evals/                    # 评估（不在主链路上）：agent/（研究助手评估：评估集与标注、运行器、代码与 LLM 评分器、基线/回归/门禁、模型横评、配置优化与成本降幅对比、固定离线环境与命令行）、rag/eval.py（检索对比）、rag/rewrite.py（查询改写）、rag/qa.json 与 rag/docs/（示例问答集与文档）、runs/（运行结果）
 ├── skills/                   # 示例 skill：vendor-comparison、fact-check
 └── tests/                    # 主链路离线测试（pytest），按 src/delve 分层；tests/evals/ 放评估相关测试，tests/fixtures/ 放本地 MCP 夹具，tests/helpers/ 放假模型、模拟服务与假浏览器
 ```

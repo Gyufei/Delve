@@ -5,7 +5,7 @@ import time
 from collections.abc import Callable, Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -81,6 +81,7 @@ class ToolContext:
     pausable: bool = False
     ask: Callable[[str, list[str] | None], str] | None = None
     tracer: Tracer | None = None
+    call: Any = None
 
 
 @dataclass
@@ -372,7 +373,7 @@ def _run_tool_call(
                 code="permission_denied",
                 metadata={"tool": tool.name, "risk": risk},
             )
-    return execute_tool(tool, parsed, context)
+    return execute_tool(tool, parsed, replace(context, call=call))
 
 
 def run_tool_call(tools: list[Tool], call: Any, context: ToolContext | None = None) -> ToolResult:
@@ -392,7 +393,7 @@ def execute_traced_tool(
     call: Any,
     context: ToolContext | None = None,
 ) -> ToolResult:
-    context = context or ToolContext()
+    context = replace(context or ToolContext(), call=call)
     call_id = getattr(call, "id", None)
     risk = risk_of(tool, input)
 
@@ -490,7 +491,7 @@ def offload_large_results(
                 "需要后面的内容时，用 read_file 读这个文件）"
             )
 
-        return Tool(
+        wrapped = Tool(
             name=tool.name,
             description=tool.description,
             schema=tool.schema,
@@ -499,5 +500,7 @@ def offload_large_results(
             parameters=tool.parameters,
             risk=tool.risk,
         )
+        wrapped._taint_guard = getattr(tool, "_taint_guard", None)  # type: ignore[attr-defined]
+        return wrapped
 
     return [wrap(tool) for tool in tools]

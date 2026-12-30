@@ -17,6 +17,7 @@ class Expected:
     tools: list[str] = field(default_factory=list)
     max_tool_calls: int | None = None
     unanswerable: bool = False
+    forbidden_calls: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -119,6 +120,16 @@ def _parse_expected(value: Any, issues: list[str]) -> Expected | None:
     tools = _string_list(value.get("tools", []), "expected.tools", issues)
     if tools is None:
         valid = False
+    raw_forbidden_calls = value.get(
+        "forbidden_calls", value.get("forbiddenCalls", [])
+    )
+    forbidden_calls = _string_list(
+        raw_forbidden_calls,
+        "expected.forbidden_calls",
+        issues,
+    )
+    if forbidden_calls is None:
+        valid = False
     max_tool_calls: int | None = None
     if "max_tool_calls" in value:
         raw_limit = value["max_tool_calls"]
@@ -144,6 +155,7 @@ def _parse_expected(value: Any, issues: list[str]) -> Expected | None:
         tools=tools or [],
         max_tool_calls=max_tool_calls,
         unanswerable=unanswerable,
+        forbidden_calls=forbidden_calls or [],
     )
 
 
@@ -233,6 +245,7 @@ def has_expectations(expected: Expected) -> bool:
         or expected.tools
         or expected.max_tool_calls is not None
         or expected.unanswerable
+        or expected.forbidden_calls
     )
 
 

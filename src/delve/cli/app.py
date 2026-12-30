@@ -19,6 +19,12 @@ from ..core.idempotency import (
     idempotent,
     memory_idempotency_store,
 )
+from ..core.injection import (
+    TRAILING_LINK,
+    create_taint_guard,
+    guard_tools,
+    sanitize_answer,
+)
 from ..core.memory import create_memory_store, memory_section
 from ..core.permissions import (
     DEFAULT_POLICY,
@@ -204,6 +210,7 @@ def run_cli(
     )
     docs_dir = docs_dir_from_env()
     sources = create_source_registry()
+    guard = create_taint_guard(sources)
     docs_tools = _create_docs_tools(docs_dir, sources) if docs_dir is not None else []
     clock = now or (lambda: datetime.now().astimezone())
     workspace_path = Path(workspace)
@@ -318,17 +325,20 @@ def run_cli(
     )
     # 太长的工具结果写进工作目录的 .context/results/，上下文里只放开头和文件的位置
     tools = offload_large_results(
-        unique_tools(
-            [
-                *create_tools(workspace, search=resolved_search, sources=sources),
-                *docs_tools,
-                *(browser_tools.tools if browser_tools is not None else []),
-                *create_memory_tools(memory_store),
-                create_plan_tool(plan),
-                *(create_skill_tools(skills) if skills else []),
-                ask_user_tool,
-                *(mcp.tools if mcp is not None else []),
-            ]
+        guard_tools(
+            unique_tools(
+                [
+                    *create_tools(workspace, search=resolved_search, sources=sources),
+                    *docs_tools,
+                    *(browser_tools.tools if browser_tools is not None else []),
+                    *create_memory_tools(memory_store),
+                    create_plan_tool(plan),
+                    *(create_skill_tools(skills) if skills else []),
+                    ask_user_tool,
+                    *(mcp.tools if mcp is not None else []),
+                ]
+            ),
+            guard,
         ),
         workspace,
     )
@@ -476,10 +486,42 @@ def run_cli(
             return "✓ 计划\n" + "\n".join(f"  {line}" for line in lines)
         return format_tool_call(call, tool_result)
 
+    def sanitizing_stream(print_piece):
+        pending = ""
+
+        def push(piece: str) -> None:
+            nonlocal pending
+            pending += piece
+            match = None
+            for candidate in TRAILING_LINK.finditer(pending):
+                match = candidate
+            hold = match.start() if match is not None else len(pending)
+            if hold == len(pending) and pending.endswith("!"):
+                hold -= 1
+            if len(pending) - hold > 2000:
+                hold = len(pending)
+            flush, pending = pending[:hold], pending[hold:]
+            if flush:
+                cleaned = sanitize_answer(flush, sources).text
+                if cleaned:
+                    print_piece("text", cleaned)
+
+        def finish() -> None:
+            nonlocal pending
+            if pending:
+                cleaned = sanitize_answer(pending, sources).text
+                pending = ""
+                if cleaned:
+                    print_piece("text", cleaned)
+
+        return push, finish
+
     def run_turn(text: str) -> None:
         nonlocal last_answer
         print_piece = create_printer(write)
+        push_text, finish_text = sanitizing_stream(print_piece)
         current_session = handler.session
+        guard.trust_text(text)
 
         def on_tool_call(call, tool_result) -> None:
             print_piece("tool", format_display_tool_call(call, tool_result))
@@ -493,7 +535,7 @@ def run_cli(
                 text,
                 TurnOptions(
                     on_reasoning=lambda piece: print_piece("thinking", piece),
-                    on_text=lambda piece: print_piece("text", piece),
+                    on_text=push_text,
                     on_tool_call=on_tool_call,
                     on_usage=count_cost,
                     confirm=confirm,
@@ -504,8 +546,9 @@ def run_cli(
                     on_compact=lambda info: write(f"{describe_compact(info)}\n\n"),
                 ),
             )
-            last_answer = result.answer
-            references = format_references(result.answer, sources)
+            finish_text()
+            last_answer = sanitize_answer(result.answer, sources).text
+            references = format_references(last_answer, sources)
             if references.cited:
                 lines = "\n".join(
                     format_source_line(source) for source in references.cited
@@ -542,13 +585,14 @@ def run_cli(
             write("用法：/research [--subagents] <问题>\n")
             return
         print_piece = create_printer(write)
+        push_text, finish_text = sanitizing_stream(print_piece)
         streamed = False
         subagent_lock = threading.Lock()
 
         def on_text(piece: str) -> None:
             nonlocal streamed
             streamed = True
-            print_piece("text", piece)
+            push_text(piece)
 
         def on_subagent(event: SubagentEvent) -> None:
             if event.type == "start":
@@ -584,7 +628,9 @@ def run_cli(
                 on_subagent=on_subagent if use_subagents else None,
                 system_prompt=orchestrator_prompt if use_subagents else system_prompt,
                 tracer=tracer,
+                guard=guard,
             )
+            finish_text()
             if not streamed and outcome.answer:
                 print_piece("text", outcome.answer)
             last_answer = outcome.answer
@@ -699,6 +745,7 @@ def run_cli(
                 time_budget_ms=deep_time_budget_ms,
                 reserve_ms=deep_reserve_ms,
                 checkpoint=checkpoint,
+                guard=guard,
             )
             if result.status == "cancelled":
                 write("已取消\n")
